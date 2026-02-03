@@ -796,7 +796,9 @@ void LicenseManager::LoadLicense()
           std::string msg;
           std::string newToken;
           int64_t newExp = 0;
-          bool refreshed = RefreshLicense(mToken.licenseToken, msg, statusCode, newToken, newExp);
+          std::string reason;
+          bool refreshed = RefreshLicense(mToken.licenseToken, mToken.machineId,
+                                          msg, reason, statusCode, newToken, newExp);
           if (refreshed)
           {
             mToken.licenseToken = newToken;
@@ -808,6 +810,16 @@ void LicenseManager::LoadLicense()
             mIsMuted = false;
 #ifdef LICENSE_DEBUG
             LicenseDebugLog("[LICENSE] PLUGIN STATE = LICENSED (refreshed)");
+#endif
+          }
+          else if (reason == "machine_mismatch")
+          {
+            ClearTokenFile();
+            mToken = TokenPayload{};
+            mStoredSerial.clear();
+            SetDemo();
+#ifdef LICENSE_DEBUG
+            LicenseDebugLog("[LICENSE] Refresh failed: machine_mismatch, demo mode");
 #endif
           }
           mRenewInProgress = false;
@@ -1011,7 +1023,9 @@ void LicenseManager::TickAutoRenew()
     std::string msg;
     std::string newToken;
     int64_t newExp = 0;
-    bool refreshed = RefreshLicense(mToken.licenseToken, msg, statusCode, newToken, newExp);
+    std::string reason;
+    bool refreshed = RefreshLicense(mToken.licenseToken, mToken.machineId,
+                                    msg, reason, statusCode, newToken, newExp);
     const int64_t nowInner = NowUnix();
     mToken.lastCheck = nowInner;
 
@@ -1022,6 +1036,16 @@ void LicenseManager::TickAutoRenew()
       SaveTokenFile(mToken, std::string());
 #ifdef LICENSE_DEBUG
       LicenseDebugLog("[LICENSE] Refresh stored, token renewed");
+#endif
+    }
+    else if (reason == "machine_mismatch")
+    {
+      ClearTokenFile();
+      mToken = TokenPayload{};
+      mStoredSerial.clear();
+      SetDemo();
+#ifdef LICENSE_DEBUG
+      LicenseDebugLog("[LICENSE] Refresh failed: machine_mismatch, demo mode");
 #endif
     }
     else if (mToken.licensedUntil > 0 && mToken.licensedUntil <= nowInner)
@@ -1233,16 +1257,20 @@ bool LicenseManager::ActivateLicense(const std::string& serial, const std::strin
 }
 
 bool LicenseManager::RefreshLicense(const std::string& licenseToken,
-                                    std::string& outMessage, uint32_t& outStatus,
+                                    const std::string& machineId,
+                                    std::string& outMessage, std::string& outReason,
+                                    uint32_t& outStatus,
                                     std::string& outLicenseToken, int64_t& outExpiresAt)
 {
   outStatus = 0;
   outMessage = "Refresh failed";
+  outReason.clear();
   outLicenseToken.clear();
   outExpiresAt = 0;
 
   std::ostringstream body;
-  body << "{\"licenseToken\":\"" << licenseToken << "\"}";
+  body << "{\"licenseToken\":\"" << licenseToken << "\","
+       << "\"machineId\":\"" << machineId << "\"}";
 
   std::string response;
   const std::string url = std::string(LICENSE_BASE_URL) + LICENSE_REFRESH_PATH;
@@ -1284,6 +1312,7 @@ bool LicenseManager::RefreshLicense(const std::string& licenseToken,
     outMessage = serverError;
   else if (ExtractJsonString(response, "message", serverError))
     outMessage = serverError;
+  ExtractJsonString(response, "reason", outReason);
   LicenseDebugLog("[LICENSE] RESULT: REFRESH FAILED");
   return false;
 }

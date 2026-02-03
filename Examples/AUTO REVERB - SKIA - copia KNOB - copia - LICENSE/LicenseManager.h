@@ -87,7 +87,9 @@ private:
                        std::string& outMessage, uint32_t& outStatus,
                        std::string& outLicenseToken, int64_t& outExpiresAt);
   bool RefreshLicense(const std::string& licenseToken,
-                      std::string& outMessage, uint32_t& outStatus,
+                      const std::string& machineId,
+                      std::string& outMessage, std::string& outReason,
+                      uint32_t& outStatus,
                       std::string& outLicenseToken, int64_t& outExpiresAt);
   bool DeactivateLicense(const std::string& serial, const std::string& machineId,
                          std::string& outMessage, uint32_t& outStatus);
