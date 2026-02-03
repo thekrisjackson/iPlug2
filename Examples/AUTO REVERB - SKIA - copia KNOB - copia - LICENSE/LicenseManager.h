@@ -49,6 +49,7 @@ private:
     std::string serialHash;
     std::string productId;
     std::string machineId;
+    std::string licenseToken;
     int64_t lastCheck = 0;
     int64_t licensedUntil = 0;
   };
@@ -83,9 +84,19 @@ private:
                     std::string& outStatusText, std::string& outMessage, uint32_t& outStatus);
   bool ActivateLicense(const std::string& serial, const std::string& email,
                        const std::string& machineId, const std::string& machineName,
-                       std::string& outMessage, uint32_t& outStatus);
+                       std::string& outMessage, uint32_t& outStatus,
+                       std::string& outLicenseToken, int64_t& outExpiresAt);
+  bool RefreshLicense(const std::string& licenseToken,
+                      std::string& outMessage, uint32_t& outStatus,
+                      std::string& outLicenseToken, int64_t& outExpiresAt);
   bool DeactivateLicense(const std::string& serial, const std::string& machineId,
                          std::string& outMessage, uint32_t& outStatus);
+
+  bool VerifyLicenseToken(const std::string& token,
+                          const std::string& machineId,
+                          const std::string& productId,
+                          std::string& outSerial,
+                          int64_t& outExp);
 
   void SetMessage(const std::string& msg, bool ok, bool loginRequired, const std::string& loginUrl);
   bool IsValidSerialFormat(const std::string& serial) const;

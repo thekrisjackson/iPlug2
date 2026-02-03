@@ -65,8 +65,12 @@
 #define LICENSE_VALIDATE_PATH   "/api/validate"
 #define LICENSE_ACTIVATE_PATH   "/api/activate"
 #define LICENSE_DEACTIVATE_PATH "/api/deactivate"
+#define LICENSE_REFRESH_PATH    "/api/refresh"
 #define LICENSE_PRODUCT_ID      "AUTO_REVERB"
 #define LICENSE_DEBUG           1
+
+// RS256 public key for offline JWT verification (replace with real key)
+#define LICENSE_RSA_PUBLIC_KEY  "-----BEGIN PUBLIC KEY-----\nREPLACE_WITH_BASE64_KEY\n-----END PUBLIC KEY-----"
 
 //====================== Consejos ===============================
 // - Si el host cachea el binario/UI y no ves cambios, sube PLUG_VERSION_HEX/STR

@@ -17,8 +17,10 @@
 #include <shlobj.h>
 #include <winhttp.h>
 #include <bcrypt.h>
+#include <wincrypt.h>
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "crypt32.lib")
 #else
 #include <pwd.h>
 #include <unistd.h>
@@ -160,6 +162,9 @@ static int64_t NowUnix()
            std::chrono::system_clock::now().time_since_epoch())
     .count();
 }
+
+static constexpr int64_t kRefreshWindowSec = 3 * 24 * 60 * 60;
+static constexpr int64_t kRefreshRetrySec = 6 * 60 * 60;
 
 static std::string Sha256Hex(const std::string& input)
 {
@@ -476,6 +481,170 @@ static bool HttpPostJson(const std::string& url,
 }
 #endif
 
+static bool Base64Decode(const std::string& input, std::vector<uint8_t>& out)
+{
+  auto decodeChar = [](char c) -> int {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+  };
+
+  out.clear();
+  int val = 0;
+  int valb = -8;
+  for (char c : input)
+  {
+    if (c == '=')
+      break;
+    int d = decodeChar(c);
+    if (d < 0)
+      continue;
+    val = (val << 6) + d;
+    valb += 6;
+    if (valb >= 0)
+    {
+      out.push_back(static_cast<uint8_t>((val >> valb) & 0xFF));
+      valb -= 8;
+    }
+  }
+  return !out.empty();
+}
+
+static bool Base64UrlDecode(const std::string& input, std::vector<uint8_t>& out)
+{
+  std::string tmp = input;
+  std::replace(tmp.begin(), tmp.end(), '-', '+');
+  std::replace(tmp.begin(), tmp.end(), '_', '/');
+  while (tmp.size() % 4 != 0)
+    tmp.push_back('=');
+  return Base64Decode(tmp, out);
+}
+
+static bool ExtractPemPublicKeyDer(std::vector<uint8_t>& outDer)
+{
+  std::string pem = LICENSE_RSA_PUBLIC_KEY;
+  const std::string begin = "-----BEGIN PUBLIC KEY-----";
+  const std::string end = "-----END PUBLIC KEY-----";
+  size_t b = pem.find(begin);
+  size_t e = pem.find(end);
+  if (b == std::string::npos || e == std::string::npos || e <= b)
+    return false;
+  b += begin.size();
+  std::string body = pem.substr(b, e - b);
+  body.erase(std::remove_if(body.begin(), body.end(),
+                            [](unsigned char c) { return std::isspace(c); }),
+             body.end());
+  return Base64Decode(body, outDer);
+}
+
+static bool VerifyJwtRs256(const std::string& signingInput,
+                           const std::vector<uint8_t>& signature)
+{
+  std::vector<uint8_t> derKey;
+  if (!ExtractPemPublicKeyDer(derKey))
+    return false;
+
+#ifdef _WIN32
+  HCRYPTPROV hProv = 0;
+  if (!CryptAcquireContext(&hProv, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT))
+    return false;
+
+  CERT_PUBLIC_KEY_INFO* pki = nullptr;
+  DWORD pkiSize = 0;
+  if (!CryptDecodeObjectEx(X509_ASN_ENCODING, X509_PUBLIC_KEY_INFO,
+                           derKey.data(), static_cast<DWORD>(derKey.size()),
+                           CRYPT_DECODE_ALLOC_FLAG, nullptr, &pki, &pkiSize))
+  {
+    CryptReleaseContext(hProv, 0);
+    return false;
+  }
+
+  HCRYPTKEY hKey = 0;
+  bool ok = CryptImportPublicKeyInfo(hProv, X509_ASN_ENCODING, pki, &hKey) == TRUE;
+  LocalFree(pki);
+  if (!ok)
+  {
+    CryptReleaseContext(hProv, 0);
+    return false;
+  }
+
+  HCRYPTHASH hHash = 0;
+  if (!CryptCreateHash(hProv, CALG_SHA_256, 0, 0, &hHash))
+  {
+    CryptDestroyKey(hKey);
+    CryptReleaseContext(hProv, 0);
+    return false;
+  }
+
+  if (!CryptHashData(hHash,
+                     reinterpret_cast<const BYTE*>(signingInput.data()),
+                     static_cast<DWORD>(signingInput.size()), 0))
+  {
+    CryptDestroyHash(hHash);
+    CryptDestroyKey(hKey);
+    CryptReleaseContext(hProv, 0);
+    return false;
+  }
+
+  BOOL verified = CryptVerifySignature(hHash,
+                                       reinterpret_cast<const BYTE*>(signature.data()),
+                                       static_cast<DWORD>(signature.size()),
+                                       hKey, nullptr, 0);
+  CryptDestroyHash(hHash);
+  CryptDestroyKey(hKey);
+  CryptReleaseContext(hProv, 0);
+  return verified == TRUE;
+#else
+  CFDataRef keyData = CFDataCreate(kCFAllocatorDefault, derKey.data(), derKey.size());
+  if (!keyData)
+    return false;
+
+  int keySize = 2048;
+  CFNumberRef keySizeNum = CFNumberCreate(nullptr, kCFNumberIntType, &keySize);
+  CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault,
+                                             (const void*[]) { kSecAttrKeyType, kSecAttrKeyClass, kSecAttrKeySizeInBits },
+                                             (const void*[]) { kSecAttrKeyTypeRSA, kSecAttrKeyClassPublic, keySizeNum },
+                                             3,
+                                             &kCFTypeDictionaryKeyCallBacks,
+                                             &kCFTypeDictionaryValueCallBacks);
+  CFErrorRef error = nullptr;
+  SecKeyRef key = SecKeyCreateWithData(keyData, attrs, &error);
+  if (attrs) CFRelease(attrs);
+  if (keySizeNum) CFRelease(keySizeNum);
+  CFRelease(keyData);
+  if (!key)
+  {
+    if (error) CFRelease(error);
+    return false;
+  }
+
+  CFDataRef data = CFDataCreate(kCFAllocatorDefault,
+                                reinterpret_cast<const UInt8*>(signingInput.data()),
+                                signingInput.size());
+  CFDataRef sig = CFDataCreate(kCFAllocatorDefault, signature.data(), signature.size());
+  if (!data || !sig)
+  {
+    if (data) CFRelease(data);
+    if (sig) CFRelease(sig);
+    CFRelease(key);
+    return false;
+  }
+
+  bool ok = SecKeyVerifySignature(key,
+                                  kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256,
+                                  data, sig, &error);
+  if (error)
+    CFRelease(error);
+  CFRelease(data);
+  CFRelease(sig);
+  CFRelease(key);
+  return ok;
+#endif
+}
+
 } // namespace
 
 LicenseManager::LicenseManager()
@@ -597,18 +766,80 @@ void LicenseManager::LoadLicense()
   mToken = payload;
   mStoredSerial = serial;
   mMachineId = payload.machineId;
-  mStatus = LicenseStatus::Licensed;
-  mDemoTimer = DEMO_PLAY_DURATION;
-  mIsMuted = false;
+
+  if (!payload.licenseToken.empty())
+  {
+    std::string tokenSerial;
+    int64_t tokenExp = 0;
+    bool tokenOk = VerifyLicenseToken(payload.licenseToken, payload.machineId,
+                                      LICENSE_PRODUCT_ID, tokenSerial, tokenExp);
+    if (tokenOk)
+    {
+      if (!tokenSerial.empty())
+        mStoredSerial = tokenSerial;
+      mToken.licensedUntil = tokenExp;
 #ifdef LICENSE_DEBUG
-  LicenseDebugLog("[LICENSE] PLUGIN STATE = LICENSED (loaded from disk)");
+      if (tokenExp > 0)
+        LicenseDebugLog(std::string("[LICENSE] Token exp = ") + std::to_string(tokenExp));
 #endif
 
-  const int64_t now = NowUnix();
-  if ((now - payload.lastCheck) > kGracePeriodSec)
+      const int64_t now = NowUnix();
+      if (tokenExp > 0 && tokenExp < now)
+      {
+        SetDemo();
+#ifdef LICENSE_DEBUG
+        LicenseDebugLog("[LICENSE] Token expired, attempting refresh");
+#endif
+        mRenewInProgress = true;
+        std::thread([this]() {
+          uint32_t statusCode = 0;
+          std::string msg;
+          std::string newToken;
+          int64_t newExp = 0;
+          bool refreshed = RefreshLicense(mToken.licenseToken, msg, statusCode, newToken, newExp);
+          if (refreshed)
+          {
+            mToken.licenseToken = newToken;
+            mToken.licensedUntil = newExp;
+            mToken.lastCheck = NowUnix();
+            SaveTokenFile(mToken, std::string());
+            mStatus = LicenseStatus::Licensed;
+            mDemoTimer = DEMO_PLAY_DURATION;
+            mIsMuted = false;
+#ifdef LICENSE_DEBUG
+            LicenseDebugLog("[LICENSE] PLUGIN STATE = LICENSED (refreshed)");
+#endif
+          }
+          mRenewInProgress = false;
+        }).detach();
+        return;
+      }
+
+      mStatus = LicenseStatus::Licensed;
+      mDemoTimer = DEMO_PLAY_DURATION;
+      mIsMuted = false;
+#ifdef LICENSE_DEBUG
+      LicenseDebugLog("[LICENSE] PLUGIN STATE = LICENSED (loaded from token)");
+#endif
+    }
+    else
+    {
+      SetDemo();
+#ifdef LICENSE_DEBUG
+      LicenseDebugLog("[LICENSE] Token invalid, falling back to demo");
+#endif
+      return;
+    }
+  }
+  else
   {
+    SetDemo();
+#ifdef LICENSE_DEBUG
+    LicenseDebugLog("[LICENSE] No token found, attempting activation");
+#endif
     mRenewInProgress = true;
     StartActivation(serial, email);
+    return;
   }
 }
 
@@ -651,7 +882,10 @@ void LicenseManager::StartActivation(const std::string& serial, const std::strin
     {
       uint32_t activateStatus = 0;
       std::string activateMsg;
-      bool activated = ActivateLicense(serialTrim, emailTrim, machineId, machineName, activateMsg, activateStatus);
+      std::string licenseToken;
+      int64_t expiresAt = 0;
+      bool activated = ActivateLicense(serialTrim, emailTrim, machineId, machineName,
+                                       activateMsg, activateStatus, licenseToken, expiresAt);
       if (activated)
       {
         TokenPayload payload;
@@ -660,7 +894,8 @@ void LicenseManager::StartActivation(const std::string& serial, const std::strin
         payload.productId = LICENSE_PRODUCT_ID;
         payload.machineId = machineId;
         payload.lastCheck = NowUnix();
-        payload.licensedUntil = payload.lastCheck;
+        payload.licenseToken = licenseToken;
+        payload.licensedUntil = (expiresAt > 0 ? expiresAt : payload.lastCheck + 30 * 24 * 60 * 60);
 
         SaveTokenFile(payload, emailTrim);
         mToken = payload;
@@ -752,13 +987,53 @@ void LicenseManager::TickAutoRenew()
     return;
   if (mRenewInProgress.load() || mActivationInProgress.load())
     return;
-
-  const int64_t now = NowUnix();
-  if (mToken.lastCheck > 0 && (now - mToken.lastCheck) < kGracePeriodSec)
+  if (mToken.licenseToken.empty())
     return;
 
+  const int64_t now = NowUnix();
+  const int64_t exp = mToken.licensedUntil;
+  if (exp <= 0)
+    return;
+
+  const bool needsRefresh = (exp - now) <= kRefreshWindowSec;
+  if (!needsRefresh)
+    return;
+
+  if (mToken.lastCheck > 0 && (now - mToken.lastCheck) < kRefreshRetrySec)
+    return;
+
+#ifdef LICENSE_DEBUG
+  LicenseDebugLog("[LICENSE] Refresh attempt");
+#endif
   mRenewInProgress = true;
-  StartActivation(mStoredSerial, std::string());
+  std::thread([this]() {
+    uint32_t statusCode = 0;
+    std::string msg;
+    std::string newToken;
+    int64_t newExp = 0;
+    bool refreshed = RefreshLicense(mToken.licenseToken, msg, statusCode, newToken, newExp);
+    const int64_t nowInner = NowUnix();
+    mToken.lastCheck = nowInner;
+
+    if (refreshed)
+    {
+      mToken.licenseToken = newToken;
+      mToken.licensedUntil = newExp;
+      SaveTokenFile(mToken, std::string());
+#ifdef LICENSE_DEBUG
+      LicenseDebugLog("[LICENSE] Refresh stored, token renewed");
+#endif
+    }
+    else if (mToken.licensedUntil > 0 && mToken.licensedUntil <= nowInner)
+    {
+      SetDemo();
+#ifdef LICENSE_DEBUG
+      LicenseDebugLog("[LICENSE] Token expired and refresh failed, demo mode");
+#endif
+    }
+
+    mRenewInProgress = false;
+  }).detach();
 }
 
 void LicenseManager::SaveTokenFile(const TokenPayload& payload, const std::string& email)
@@ -786,6 +1061,8 @@ void LicenseManager::SaveTokenFile(const TokenPayload& payload, const std::strin
        << "\"machine_id\":\"" << payload.machineId << "\","
        << "\"lastCheck\":" << payload.lastCheck << ","
        << "\"licensedUntil\":" << payload.licensedUntil;
+  if (!payload.licenseToken.empty())
+    file << ",\"licenseToken\":\"" << payload.licenseToken << "\"";
   if (!email.empty())
     file << ",\"email\":\"" << email << "\"";
   file << "}";
@@ -807,6 +1084,7 @@ bool LicenseManager::LoadTokenFile(TokenPayload& payload, std::string& email)
   ExtractJsonString(json, "machine_id", payload.machineId);
   ExtractJsonInt64(json, "lastCheck", payload.lastCheck);
   ExtractJsonInt64(json, "licensedUntil", payload.licensedUntil);
+  ExtractJsonString(json, "licenseToken", payload.licenseToken);
   ExtractJsonString(json, "email", email);
   return !payload.serial.empty();
 }
@@ -891,10 +1169,13 @@ bool LicenseManager::CheckLicense(const std::string& serial, const std::string& 
 
 bool LicenseManager::ActivateLicense(const std::string& serial, const std::string& email,
                                      const std::string& machineId, const std::string& machineName,
-                                     std::string& outMessage, uint32_t& outStatus)
+                                     std::string& outMessage, uint32_t& outStatus,
+                                     std::string& outLicenseToken, int64_t& outExpiresAt)
 {
   outStatus = 0;
   outMessage = "Activation failed";
+  outLicenseToken.clear();
+  outExpiresAt = 0;
 
   std::ostringstream body;
   body << "{\"serial\":\"" << serial << "\","
@@ -927,6 +1208,14 @@ bool LicenseManager::ActivateLicense(const std::string& serial, const std::strin
   ExtractJsonBool(response, "success", successFlag);
   if (okFlag || successFlag)
   {
+    ExtractJsonString(response, "licenseToken", outLicenseToken);
+    ExtractJsonInt64(response, "expiresAt", outExpiresAt);
+    if (outLicenseToken.empty())
+    {
+      outMessage = "Activation missing token";
+      LicenseDebugLog("[LICENSE] RESULT: ACTIVATE FAILED (missing token)");
+      return false;
+    }
     outMessage = "Activation OK";
 #ifdef LICENSE_DEBUG
     LicenseDebugLog("[LICENSE] RESULT: ACTIVATE OK");
@@ -940,6 +1229,62 @@ bool LicenseManager::ActivateLicense(const std::string& serial, const std::strin
   else if (ExtractJsonString(response, "message", serverError))
     outMessage = serverError;
   LicenseDebugLog("[LICENSE] RESULT: ACTIVATE FAILED");
+  return false;
+}
+
+bool LicenseManager::RefreshLicense(const std::string& licenseToken,
+                                    std::string& outMessage, uint32_t& outStatus,
+                                    std::string& outLicenseToken, int64_t& outExpiresAt)
+{
+  outStatus = 0;
+  outMessage = "Refresh failed";
+  outLicenseToken.clear();
+  outExpiresAt = 0;
+
+  std::ostringstream body;
+  body << "{\"licenseToken\":\"" << licenseToken << "\"}";
+
+  std::string response;
+  const std::string url = std::string(LICENSE_BASE_URL) + LICENSE_REFRESH_PATH;
+#ifdef LICENSE_DEBUG
+  LicenseDebugLog(std::string("[LICENSE] POST ") + url);
+  LicenseDebugLog("[LICENSE] Body: {\"licenseToken\":\"***\"}");
+#endif
+  if (!HttpPostJson(url, body.str(), response, outStatus))
+  {
+    outMessage = "Refresh request failed";
+    LicenseDebugLog("[LICENSE] RESULT: REFRESH FAILED (request error)");
+    return false;
+  }
+
+  LicenseDebugLog(std::string("[LICENSE] HTTP ") + std::to_string(outStatus));
+  LicenseDebugLog(std::string("[LICENSE] Response: ") + response);
+
+  bool okFlag = false;
+  ExtractJsonBool(response, "ok", okFlag);
+  if (okFlag)
+  {
+    ExtractJsonString(response, "licenseToken", outLicenseToken);
+    ExtractJsonInt64(response, "expiresAt", outExpiresAt);
+    if (outLicenseToken.empty())
+    {
+      outMessage = "Refresh missing token";
+      LicenseDebugLog("[LICENSE] RESULT: REFRESH FAILED (missing token)");
+      return false;
+    }
+    outMessage = "Refresh OK";
+#ifdef LICENSE_DEBUG
+    LicenseDebugLog("[LICENSE] RESULT: REFRESH OK");
+#endif
+    return true;
+  }
+
+  std::string serverError;
+  if (ExtractJsonString(response, "error", serverError))
+    outMessage = serverError;
+  else if (ExtractJsonString(response, "message", serverError))
+    outMessage = serverError;
+  LicenseDebugLog("[LICENSE] RESULT: REFRESH FAILED");
   return false;
 }
 
@@ -990,6 +1335,63 @@ bool LicenseManager::DeactivateLicense(const std::string& serial, const std::str
     outMessage = serverError;
   LicenseDebugLog("[LICENSE] RESULT: DEACTIVATE FAILED");
   return false;
+}
+
+bool LicenseManager::VerifyLicenseToken(const std::string& token,
+                                        const std::string& machineId,
+                                        const std::string& productId,
+                                        std::string& outSerial,
+                                        int64_t& outExp)
+{
+  outSerial.clear();
+  outExp = 0;
+
+  if (token.empty())
+    return false;
+
+  size_t dot1 = token.find('.');
+  size_t dot2 = token.find('.', dot1 == std::string::npos ? dot1 : dot1 + 1);
+  if (dot1 == std::string::npos || dot2 == std::string::npos)
+    return false;
+
+  std::string headerB64 = token.substr(0, dot1);
+  std::string payloadB64 = token.substr(dot1 + 1, dot2 - dot1 - 1);
+  std::string sigB64 = token.substr(dot2 + 1);
+
+  std::vector<uint8_t> headerBytes;
+  std::vector<uint8_t> payloadBytes;
+  std::vector<uint8_t> sigBytes;
+  if (!Base64UrlDecode(headerB64, headerBytes) ||
+      !Base64UrlDecode(payloadB64, payloadBytes) ||
+      !Base64UrlDecode(sigB64, sigBytes))
+    return false;
+
+  std::string headerJson(reinterpret_cast<const char*>(headerBytes.data()), headerBytes.size());
+  std::string payloadJson(reinterpret_cast<const char*>(payloadBytes.data()), payloadBytes.size());
+
+  std::string alg;
+  if (!ExtractJsonString(headerJson, "alg", alg) || alg != "RS256")
+    return false;
+
+  const std::string signingInput = headerB64 + "." + payloadB64;
+  if (!VerifyJwtRs256(signingInput, sigBytes))
+    return false;
+
+  std::string tokenSerial;
+  std::string tokenProduct;
+  std::string tokenMachine;
+  ExtractJsonString(payloadJson, "serial", tokenSerial);
+  ExtractJsonString(payloadJson, "product", tokenProduct);
+  ExtractJsonString(payloadJson, "machineId", tokenMachine);
+  ExtractJsonInt64(payloadJson, "exp", outExp);
+
+  if (!tokenProduct.empty() && tokenProduct != productId)
+    return false;
+  if (!tokenMachine.empty() && tokenMachine != machineId)
+    return false;
+
+  outSerial = tokenSerial;
+  return true;
 }
 
 #ifdef LICENSE_DEBUG
