@@ -1,0 +1,102 @@
+<!-- Future One — Amber Ring Knob v2 (Arrow at 12 o'clock) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFE39C"/>
+      <stop offset="1" stop-color="#EAB126"/>
+    </linearGradient>
+    <radialGradient id="panel" cx="50%" cy="45%" r="72%">
+      <stop offset="0%" stop-color="#181F26"/>
+      <stop offset="70%" stop-color="#0F151B"/>
+      <stop offset="100%" stop-color="#0A0F14"/>
+    </radialGradient>
+    <radialGradient id="innerGlow" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#2A3038"/>
+      <stop offset="100%" stop-color="#171D24"/>
+    </radialGradient>
+    <radialGradient id="haloInner" cx="50%" cy="50%" r="68%">
+      <stop offset="0%" stop-color="#FFF0C5" stop-opacity=".70"/>
+      <stop offset="55%" stop-color="#FFC95B" stop-opacity=".35"/>
+      <stop offset="100%" stop-color="#EAB126" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="haloOuter" cx="50%" cy="50%" r="85%">
+      <stop offset="0%" stop-color="#FFE9A8" stop-opacity=".35"/>
+      <stop offset="65%" stop-color="#FFC44A" stop-opacity=".18"/>
+      <stop offset="100%" stop-color="#EAB126" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="softGlowXL" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="34"/>
+    </filter>
+    <filter id="softGlow" x="-85%" y="-85%" width="270%" height="270%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+    <filter id="innerShadow" x="-40%" y="-40%" width="180%" height="180%">
+      <feOffset dy="2"/><feGaussianBlur stdDeviation="3" result="b"/>
+      <feComposite in="SourceGraphic" in2="b" operator="arithmetic" k2="-1" k3="1"/>
+      <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .75 0"/>
+    </filter>
+    <style>
+      .ray{fill:#0B1117;opacity:.20}
+      .ringbg{stroke:#0E1318;opacity:.9}
+    </style>
+  </defs>
+
+  <!-- Multi-layer HALO -->
+  <g transform="translate(256 256)">
+    <circle r="220" fill="url(#haloOuter)" filter="url(#softGlowXL)"/>
+    <circle r="205" fill="url(#haloInner)" filter="url(#softGlow)"/>
+    <circle r="195" fill="url(#haloInner)"/>
+  </g>
+
+  <!-- Panel -->
+  <g transform="translate(256 256)">
+    <circle r="206" fill="url(#panel)"/>
+  </g>
+
+  <!-- BACKGROUND ARROW at 12 o'clock (rotate(0)) -->
+  <g id="arrow" transform="translate(256 256) rotate(0)">
+    <path d="M0,-228 L92,-110 L-92,-110 Z" fill="#EAB126" opacity=".98"/>
+    <path d="M0,-238 L110,-102 L-110,-102 Z" fill="url(#haloInner)" opacity=".95" filter="url(#softGlowXL)"/>
+  </g>
+
+  <!-- Subtle sector rays -->
+  <g transform="translate(256 256)">
+    <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z"/>
+    <g id="r">
+      <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z" transform="rotate(30)"/>
+      <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z" transform="rotate(60)"/>
+      <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z" transform="rotate(90)"/>
+      <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z" transform="rotate(120)"/>
+      <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z" transform="rotate(150)"/>
+      <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z" transform="rotate(180)"/>
+      <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z" transform="rotate(210)"/>
+      <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z" transform="rotate(240)"/>
+      <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z" transform="rotate(270)"/>
+      <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z" transform="rotate(300)"/>
+      <path class="ray" d="M0,-186 A186,186 0 0 1 14,-185 L0,-118 Z" transform="rotate(330)"/>
+    </g>
+  </g>
+
+  <!-- Amber double ring -->
+  <g transform="translate(256 256)">
+    <circle r="150" fill="none" class="ringbg" stroke-width="36"/>
+    <circle r="150" fill="none" stroke="url(#amber)" stroke-width="36" stroke-linecap="round"
+            stroke-dasharray="440 38" stroke-dashoffset="6"/>
+    <circle r="120" fill="none" class="ringbg" stroke-width="12"/>
+    <circle r="120" fill="none" stroke="url(#amber)" stroke-width="12" stroke-linecap="round"
+            stroke-dasharray="300 20" stroke-dashoffset="0"/>
+  </g>
+
+  <!-- Central knob -->
+  <g transform="translate(256 256)" filter="url(#innerShadow)">
+    <circle r="88" fill="#0E1218"/>
+    <circle r="72" fill="url(#innerGlow)"/>
+    <circle r="60" fill="none" stroke="#2C3542" stroke-width="2"/>
+    <circle r="50" fill="none" stroke="#465060" stroke-width="3" opacity=".55"/>
+  </g>
+
+  <!-- Outer rim -->
+  <g transform="translate(256 256)">
+    <circle r="206" fill="none" stroke="#0B0F14" stroke-width="8" opacity=".7"/>
+  </g>
+</svg>

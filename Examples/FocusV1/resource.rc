@@ -1,0 +1,7 @@
+#include "winres.h"
+#include "resource.h"
+#include "resource.rc2"
+
+PNGKNOB1      PNG "img/knob.png"
+BUTTON_AUTO   PNG "img/button_auto.png"
+BACKGROUND    PNG "img/background.png"

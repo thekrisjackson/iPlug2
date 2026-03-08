@@ -2,8 +2,8 @@
 
 //====================== Identidad del plug-in ======================
 
-#define PLUG_MFR               "Future One Audio"
-#define PLUG_NAME              "Future One - Auto Reverb"
+#define PLUG_MFR               "FutureOne Plugins"
+#define PLUG_NAME              "Auto Reverb v1"
 
 #define PLUG_CLASS_NAME        IPlugEffect        // Debe coincidir con tu .h/.cpp
 
@@ -60,17 +60,27 @@
 // Nombre del recurso de la fuente (debe coincidir con tu .rc / bundle)
 #define ROBOTO_FN              "Roboto-Regular.ttf"
 
-// ===================== Licensing =====================
-#define LICENSE_BASE_URL        "https://futureoneaudio.com"
-#define LICENSE_VALIDATE_PATH   "/api/validate"
-#define LICENSE_ACTIVATE_PATH   "/api/activate"
-#define LICENSE_DEACTIVATE_PATH "/api/deactivate"
-#define LICENSE_REFRESH_PATH    "/api/refresh"
-#define LICENSE_PRODUCT_ID      "AUTO_REVERB"
-#define LICENSE_DEBUG           1
+// ===================== License server (online activation) ======
+// Servidor configurado: el plugin hace POST a la API de activación (Firebase).
+// URL llamada: https://future-one-plugins.web.app/api/activate
+// Body JSON: { serial, product "AUTO_REVERB", email?, machineId, machineName }
+#define LICENSE_SERVER_HOST L"future-one-plugins.web.app"
+#define LICENSE_SERVER_PATH L"/api/activate"
 
-// RS256 public key for offline JWT verification (replace with real key)
-#define LICENSE_RSA_PUBLIC_KEY  "-----BEGIN PUBLIC KEY-----\nREPLACE_WITH_BASE64_KEY\n-----END PUBLIC KEY-----"
+// Public key to verify license tokens signed by the server (must match LICENSE_RSA_PRIVATE_KEY in Firebase).
+#define LICENSE_PUBLIC_KEY_PEM \
+  "-----BEGIN PUBLIC KEY-----\n" \
+  "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4dV8N8bZTj0z6/bK8L5f\n" \
+  "VM+hhYbKgazTlmP8ue/cYqv5rnT2/p2BUGFg4/yKDj00W9k8h9nJrI1lOiwaBBrh\n" \
+  "kJ85x8HaREhZfGbt0FkdtGMhnU+vzGqZhgt3EGjE845m5o8ozjl4WYc9p1abvMPN\n" \
+  "pDaGeQOnkoKayY3eLxPhWltAFQGpx419DbvO6ePp4JfajC3LvSlmEAinTjmDbPXN\n" \
+  "qxnADvbapYuoHFdqruWm0lwxrJ3S2JXIWA1dhXLcxAxTGCyff6k5pR5idw4P5HuF\n" \
+  "C2muPgrsU2Fwx03DeOWyLhXie1PYykG2K13f7GxUq7mJFiCekgk6Gh7US+zQ6Kg/\n" \
+  "gQIDAQAB\n" \
+  "-----END PUBLIC KEY-----"
+
+// LICENSE_DEBUG desactivado: no mostrar logs de debug (ni en Debug ni en Release)
+// #define LICENSE_DEBUG           1
 
 //====================== Consejos ===============================
 // - Si el host cachea el binario/UI y no ves cambios, sube PLUG_VERSION_HEX/STR

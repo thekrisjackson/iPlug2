@@ -1,0 +1,4 @@
+#include "..\config.h"
+
+// --- Recursos incrustados (imprescindible para que se vea el TEXTO) ---
+ROBOTO_FN TTF ROBOTO_FN

@@ -20,18 +20,8 @@
 #include <functional>
 #include <cctype>
 #include <atomic>
-#include <sstream>
-#include <iostream>
-
-#ifdef OS_WIN
-#include <windows.h>
-#include <winhttp.h>
-#include <shellapi.h>
-#pragma comment(lib, "winhttp.lib")
-#pragma comment(lib, "shell32.lib")
-#else
-#include <cstdlib>
-#endif
+#include <memory>
+#include <unordered_map>
 
 using namespace iplug;
 
@@ -89,20 +79,10 @@ static inline int QDivIndexFromNorm(double norm)
   return std::max(0, std::min(N-1, idx));
 }
 
-// ====== AUTO / debounce + sincronización UI/DSP ======
-static std::atomic<float> gAutoRMS { 0.0f };
-static int                gAutoIdleTick = 0;
-static int   sAutoCooldownTicks = 0;
+// ====== AUTO / meter constants (state is per-instance in IPlugEffect) ======
 static const int kAutoCooldownTicks = 24;
-static int   sStableProfile = -1, sStableProfileCount = 0;
-static int   sStableRoom    = -1, sStableRoomCount    = 0;
 static const int kStableNeeded = 3;
-
-// ====== Visual meter shared vars
-static std::atomic<float> gVisPeakLin { 0.0f };
-static std::atomic<float> gVisRmsLin  { 0.0f };
-static std::atomic<bool>  gVisClip    { false };
-static constexpr int      kTagMeter   = 2001;
+static constexpr int kTagMeter = 2001;
 
 namespace ig = igraphics;
 
@@ -526,382 +506,6 @@ private:
   }
 };
 
-/*=============================  Open URL helper  =============================*/
-namespace
-{
-#ifdef OS_WIN
-static void FO_OpenUrlInBrowser(const std::string& url)
-{
-  if (url.empty())
-    return;
-
-  int wlen = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
-  if (wlen <= 0)
-    return;
-
-  std::wstring wurl;
-  wurl.resize((size_t) wlen);
-  MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, &wurl[0], wlen);
-
-  ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
-#else
-static void FO_OpenUrlInBrowser(const std::string& url)
-{
-  if (url.empty())
-    return;
-  std::string cmd = "open \"";
-  cmd += url;
-  cmd += "\"";
-  std::system(cmd.c_str());
-}
-#endif
-} // namespace
-
-/*=============================  License HTTP helpers  =============================*/
-namespace
-{
-#ifdef OS_WIN
-struct WinHttpScopedHandle
-{
-  HINTERNET handle = nullptr;
-  explicit WinHttpScopedHandle(HINTERNET h = nullptr) : handle(h) {}
-  ~WinHttpScopedHandle()
-  {
-    if (handle)
-      WinHttpCloseHandle(handle);
-  }
-  WinHttpScopedHandle(const WinHttpScopedHandle&) = delete;
-  WinHttpScopedHandle& operator=(const WinHttpScopedHandle&) = delete;
-};
-
-static bool FO_HttpPostJson_WinHttp(const wchar_t* host,
-                                    const wchar_t* path,
-                                    const std::string& jsonBody,
-                                    std::string& outResponse,
-                                    DWORD& outStatusCode)
-{
-  outResponse.clear();
-  outStatusCode = 0;
-
-  WinHttpScopedHandle session(WinHttpOpen(L"FutureOne AutoReverb/1.0",
-                                         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                         WINHTTP_NO_PROXY_NAME,
-                                         WINHTTP_NO_PROXY_BYPASS,
-                                         0));
-  if (!session.handle)
-    return false;
-
-  WinHttpSetTimeouts(session.handle, 3000, 3000, 10000, 10000);
-
-  WinHttpScopedHandle connect(WinHttpConnect(session.handle,
-                                             host,
-                                             INTERNET_DEFAULT_HTTPS_PORT,
-                                             0));
-  if (!connect.handle)
-    return false;
-
-  WinHttpScopedHandle request(WinHttpOpenRequest(connect.handle,
-                                                 L"POST",
-                                                 path,
-                                                 nullptr,
-                                                 WINHTTP_NO_REFERER,
-                                                 WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                                 WINHTTP_FLAG_SECURE));
-  if (!request.handle)
-    return false;
-
-  const DWORD bodySize = static_cast<DWORD>(jsonBody.size());
-  BOOL ok = WinHttpSendRequest(request.handle,
-                               L"Content-Type: application/json\r\n",
-                               0,
-                               (LPVOID) jsonBody.data(),
-                               bodySize,
-                               bodySize,
-                               0);
-  if (!ok)
-    return false;
-
-  ok = WinHttpReceiveResponse(request.handle, nullptr);
-  if (!ok)
-    return false;
-
-  DWORD statusCode = 0;
-  DWORD statusSize = sizeof(statusCode);
-  if (WinHttpQueryHeaders(request.handle,
-                          WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                          WINHTTP_HEADER_NAME_BY_INDEX,
-                          &statusCode,
-                          &statusSize,
-                          WINHTTP_NO_HEADER_INDEX))
-  {
-    outStatusCode = statusCode;
-  }
-
-  for (;;)
-  {
-    DWORD available = 0;
-    if (!WinHttpQueryDataAvailable(request.handle, &available))
-      return false;
-
-    if (available == 0)
-      break;
-
-    std::string chunk;
-    chunk.resize(available);
-
-    DWORD bytesRead = 0;
-    if (!WinHttpReadData(request.handle, chunk.data(), available, &bytesRead))
-      return false;
-
-    chunk.resize(bytesRead);
-    outResponse.append(chunk);
-  }
-
-  return true;
-}
-#endif // OS_WIN
-} // namespace
-
-/*=============================  JSON Parsing helpers  =============================*/
-static inline std::string FO_Trim(const std::string& text)
-{
-  const auto isSpace = [](unsigned char c) { return std::isspace(c) != 0; };
-  size_t start = 0;
-  size_t end = text.size();
-  while (start < end && isSpace(text[start]))
-    ++start;
-  while (end > start && isSpace(text[end - 1]))
-    --end;
-  return text.substr(start, end - start);
-}
-
-static bool FO_FindJsonToken(const std::string& json,
-                             const char* key,
-                             std::string& outToken,
-                             bool& isStringValue)
-{
-  const std::string needle = std::string("\"") + key + "\"";
-  size_t pos = json.find(needle);
-  if (pos == std::string::npos)
-    return false;
-
-  pos = json.find(':', pos);
-  if (pos == std::string::npos)
-    return false;
-
-  ++pos;
-  while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos])))
-    ++pos;
-
-  if (pos >= json.size())
-    return false;
-
-  if (json[pos] == '"')
-  {
-    isStringValue = true;
-    std::string value;
-    ++pos;
-    bool escape = false;
-    for (; pos < json.size(); ++pos)
-    {
-      const char ch = json[pos];
-      if (escape)
-      {
-        value.push_back(ch);
-        escape = false;
-        continue;
-      }
-
-      if (ch == '\\')
-      {
-        escape = true;
-        continue;
-      }
-
-      if (ch == '"')
-      {
-        outToken = value;
-        return true;
-      }
-
-      value.push_back(ch);
-    }
-    return false;
-  }
-
-  isStringValue = false;
-  size_t end = pos;
-  while (end < json.size() && json[end] != ',' && json[end] != '}' && json[end] != ']')
-    ++end;
-
-  outToken = FO_Trim(json.substr(pos, end - pos));
-  return true;
-}
-
-static bool FO_ParseJsonString(const std::string& json, const char* key, std::string& outValue)
-{
-  std::string token;
-  bool isString = false;
-  if (!FO_FindJsonToken(json, key, token, isString))
-    return false;
-
-  if (!isString)
-  {
-    outValue = token;
-    return true;
-  }
-
-  outValue = token;
-  return true;
-}
-
-static bool FO_ParseJsonBool(const std::string& json, const char* key, bool& outValue)
-{
-  std::string token;
-  bool isString = false;
-  if (!FO_FindJsonToken(json, key, token, isString))
-    return false;
-
-  std::string lowered = token;
-  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-  if (lowered == "true" || lowered == "1")
-  {
-    outValue = true;
-    return true;
-  }
-  if (lowered == "false" || lowered == "0")
-  {
-    outValue = false;
-    return true;
-  }
-
-  if (isString)
-  {
-    if (lowered == "yes")
-    {
-      outValue = true;
-      return true;
-    }
-    if (lowered == "no")
-    {
-      outValue = false;
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/*=============================  License API Response  =============================*/
-struct AutoReverbLicenseResponse
-{
-  bool requestSucceeded = false;
-  bool ok = false;
-  std::string status;
-  std::string serial;
-  std::string email;
-  std::string product = "AUTO_REVERB";
-  DWORD httpStatus = 0;
-  std::string rawResponse;
-  std::string error;
-
-  bool loginRequired = false;
-  std::string loginUrl;
-};
-
-static AutoReverbLicenseResponse AUTO_REVERB_CheckLicense(const std::string& serial, const std::string& email)
-{
-  AutoReverbLicenseResponse result;
-  result.serial = serial;
-  result.email = email;
-
-#ifdef OS_WIN
-  static const wchar_t* kHost = L"futureoneaudio.com";
-  static const wchar_t* kPath = L"/api/validate";
-
-  std::ostringstream bodyStream;
-  bodyStream << "{\"product\":\"" << result.product << "\"," 
-             << "\"serial\":\"" << serial << "\"";
-  if (!email.empty())
-  {
-    bodyStream << ",\"email\":\"" << email << "\"";
-  }
-  bodyStream << "}";
-
-  std::string response;
-  DWORD statusCode = 0;
-  if (!FO_HttpPostJson_WinHttp(kHost, kPath, bodyStream.str(), response, statusCode))
-  {
-    result.error = "WinHTTP request failed";
-    result.httpStatus = statusCode;
-    return result;
-  }
-
-  result.requestSucceeded = true;
-  result.httpStatus = statusCode;
-  result.rawResponse = response;
-
-  bool okValue = false;
-  bool validValue = false;
-  FO_ParseJsonBool(response, "ok", okValue);
-  FO_ParseJsonBool(response, "valid", validValue);
-  result.ok = okValue || validValue;
-
-  std::string parsedStatus;
-  if (FO_ParseJsonString(response, "status", parsedStatus))
-    result.status = parsedStatus;
-
-  std::string parsedSerial;
-  if (FO_ParseJsonString(response, "serial", parsedSerial) && !parsedSerial.empty())
-    result.serial = parsedSerial;
-
-  std::string parsedEmail;
-  if (FO_ParseJsonString(response, "email", parsedEmail) && !parsedEmail.empty())
-    result.email = parsedEmail;
-
-  std::string parsedProduct;
-  if (FO_ParseJsonString(response, "product", parsedProduct) && !parsedProduct.empty())
-    result.product = parsedProduct;
-
-  bool lr = false;
-  if (FO_ParseJsonBool(response, "loginRequired", lr) ||
-      FO_ParseJsonBool(response, "login_required", lr))
-  {
-    result.loginRequired = lr;
-  }
-
-  std::string loginUrl;
-  if (FO_ParseJsonString(response, "loginUrl", loginUrl) ||
-      FO_ParseJsonString(response, "login_url", loginUrl))
-  {
-    result.loginUrl = loginUrl;
-  }
-
-  if (!result.ok && result.error.empty())
-  {
-    result.error = "License API responded with ok:false";
-  }
-#else
-  (void) serial;
-  (void) email;
-  result.error = "Online activation is only available on Windows builds right now";
-#endif
-
-  return result;
-}
-
-static void FO_DebugLog(const std::string& text)
-{
-  std::string line = "[AUTO_REVERB] " + text + "\n";
-#ifdef OS_WIN
-  OutputDebugStringA(line.c_str());
-#endif
-  std::fputs(line.c_str(), stdout);
-}
-
 /*=============================  License Dialog Overlay (non-interactive)  =============================*/
 class LicenseDialogOverlay final : public ig::IControl
 {
@@ -933,12 +537,12 @@ class LicenseDialogControl final : public ig::IControl
 public:
   LicenseDialogControl(const ig::IRECT& bounds, int tag) : ig::IControl(bounds, kNoParameter)
   {
-    // Permitir hasta 64 caracteres en la caja de texto del serial (por defecto iPlug2 limita a 7)
-    SetTextEntryLength(64);
+    // Permitir email largo (serial sigue limitado por UI)
+    SetTextEntryLength(128);
     
+    mSerialInput.clear();
+    mSerialInput.reserve(64);
     mEmailInput.clear();
-    mSerialInput.clear();  // Start with empty string, not null-filled
-    mSerialInput.reserve(64);  // Reserve space but don't fill with nulls
     mMessage[0] = '\0';
     mVisible = false;  // Internal visibility flag
     mActivateClicked = false;  // Flag to prevent text entry when clicking Activate
@@ -1026,63 +630,46 @@ public:
     
     std::string displayText = mSerialInput;
     if (displayText.empty())
-      displayText = "AUTORVB-2025-XXXX-XXXX-XXX";
+      displayText = "AUTORVB-YYYY-XXXX-####-XXX";
     
-    // Truncate display text if too long to fit in box (but keep full text in mSerialInput)
     std::string displayTextTruncated = displayText;
     if (displayTextTruncated.length() > 30)
-    {
       displayTextTruncated = displayTextTruncated.substr(0, 27) + "...";
-    }
     
-    ig::IColor textCol = (displayText == "AUTORVB-2025-XXXX-XXXX-XXX" ? 
+    ig::IColor textCol = (displayText == "AUTORVB-YYYY-XXXX-####-XXX" ? 
                       ig::IColor(150, 150, 150, 150) : ig::IColor(255, 255, 255, 255));
     g.DrawText(ig::IText(13, textCol, "Roboto-Regular", ig::EAlign::Near, ig::EVAlign::Middle),
                displayTextTruncated.c_str(), inputRect.GetPadded(-8.f, -8.f, -8.f, -8.f));
     
     y += 50.f;
 
-    // Email input label
+    // Email input label (required – must match Future One account)
     g.DrawText(ig::IText(14, ig::IColor(220, 220, 220, 220), "Roboto-Regular", ig::EAlign::Near, ig::EVAlign::Top),
-               "Email (optional):", ig::IRECT(content.L, y, content.R, y + 20.f));
+               "Enter Account Email:", ig::IRECT(content.L, y, content.R, y + 20.f));
     y += 25.f;
-    
-    // Email input box
+
     ig::IRECT emailRect(content.L, y, content.R, y + 36.f);
-    g.FillRoundRect(ig::IColor(255, 30, 30, 30), emailRect, 8.f);
-    g.PathRoundRect(emailRect, 8.f);
-    g.PathStroke(ig::IColor(255, 80, 80, 80), 1.0f, ig::IStrokeOptions(), nullptr);
-    
-    std::string emailDisplay = mEmailInput.empty() ? std::string("user@email.com") : mEmailInput;
-    ig::IColor emailCol = mEmailInput.empty() ? ig::IColor(150, 150, 150, 150) : ig::IColor(255, 220, 220, 220);
-    g.DrawText(ig::IText(14, emailCol, "Roboto-Regular", ig::EAlign::Near, ig::EVAlign::Middle),
-               emailDisplay.c_str(), emailRect.GetPadded(-8.f, -8.f, -8.f, -8.f));
-    
+    g.FillRoundRect(ig::IColor(255, 40, 42, 46), emailRect, 6.f);
+    g.PathRoundRect(emailRect, 6.f);
+    g.PathStroke(ig::IColor(180, 120, 125, 130), 1.5f, ig::IStrokeOptions(), nullptr);
+
+    std::string emailText = mEmailInput.empty() ? "user@email.com" : mEmailInput;
+    ig::IColor emailCol = (mEmailInput.empty() ? ig::IColor(150, 150, 150, 150) : ig::IColor(255, 255, 255, 255));
+    g.DrawText(ig::IText(13, emailCol, "Roboto-Regular", ig::EAlign::Near, ig::EVAlign::Middle),
+               emailText.c_str(), emailRect.GetPadded(-8.f, -8.f, -8.f, -8.f));
+
     y += 50.f;
     
     // Buttons
     const float btnH = 36.f;
-    bool isLicensed = false;
-    if (plug)
-    {
-      LicenseManager& lm = plug->GetLicenseManager();
-      isLicensed = (lm.GetStatus() == LicenseManager::LicenseStatus::Licensed);
-    }
-
+    
     // Check/Re-check button
     ig::IRECT activateRect(content.L, y, content.R, y + btnH);
     const char* checkLabel = mLoginRequired ? "Re-check" : "Check";
     DrawButton(g, activateRect, checkLabel, mActivateHover);
     
     y += btnH + 12.f;
-
-    ig::IRECT deactivateRect(content.L, y, content.R, y + btnH);
-    if (isLicensed)
-    {
-      DrawButton(g, deactivateRect, "Deactivate", mDeactivateHover);
-      y += btnH + 12.f;
-    }
-
+    
     if (mLoginRequired && !mLoginUrl.empty())
     {
       ig::IRECT loginRect(content.L, y, content.R, y + btnH);
@@ -1164,14 +751,6 @@ public:
     const float btnH = 36.f;
     ig::IRECT activateRect(content.L, yPos, content.R, yPos + btnH);
     yPos += btnH + 12.f;
-
-    bool isLicensed = false;
-    if (plug)
-      isLicensed = (plug->GetLicenseManager().GetStatus() == LicenseManager::LicenseStatus::Licensed);
-    ig::IRECT deactivateRect(content.L, yPos, content.R, yPos + btnH);
-    if (isLicensed)
-      yPos += btnH + 12.f;
-
     bool hasLoginButton = mLoginRequired && !mLoginUrl.empty();
     ig::IRECT loginRect(content.L, yPos, content.R, yPos + btnH);
     if (hasLoginButton)
@@ -1186,22 +765,24 @@ public:
       auto* plug = dynamic_cast<IPlugEffect*>(GetDelegate());
       if (plug)
       {
-        std::string email = Trim(mEmailInput);
+        // Get the serial input - make sure it's not empty
         std::string serial = mSerialInput;
         
-        if (serial.empty())
+        // Remove placeholder text if present
+        if (serial == "AUTORVB-YYYY-XXXX-####-XXX" || serial.empty())
         {
           SetMessage("Please enter a serial number", false);
           SetDirty(true);
-          mActivateClicked = false;
+          mActivateClicked = false;  // Reset flag
           return;
         }
         
-        // Clean and normalize serial
+        // Ultra-aggressive cleaning: keep ONLY alphanumeric and hyphens
         std::string cleaned;
         for (char c : serial)
         {
           unsigned char uc = static_cast<unsigned char>(c);
+          // Keep only: A-Z, a-z, 0-9, and hyphens
           if ((uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z') || 
               (uc >= '0' && uc <= '9') || c == '-')
           {
@@ -1209,23 +790,37 @@ public:
           }
         }
         serial = cleaned;
+        
+        // Convert to uppercase
         std::transform(serial.begin(), serial.end(), serial.begin(), 
                        [](unsigned char c) { return std::toupper(c); });
         
-        if (serial.empty())
+        // Debe tener 26 caracteres (incluyendo guiones), p.ej. AUTORVB-2025-CDEF-7890-GHI
+        if (serial.empty() || serial.length() != 26)
         {
-          SetMessage("Invalid serial format", false);
+          char msg[128];
+          std::snprintf(msg, sizeof(msg), "Serial must be 26 chars (got %zu)", serial.length());
+          SetMessage(msg, false);
+          SetDirty(true);
+          mActivateClicked = false;  // Reset flag
+          return;
+        }
+        
+        std::string email = Trim(mEmailInput);
+        if (email.empty())
+        {
+          SetMessage("Enter your Future One account email", false);
           SetDirty(true);
           mActivateClicked = false;
           return;
         }
-        
+
         // Clear any previous message
         ClearMessage();
         mLoginRequired = false;
         mLoginUrl.clear();
-        
-        // Activate the license with serial + email (email optional)
+
+        // Activate the license (online check – email must match account at futureoneaudio.com)
         plug->OnLicenseEntered(serial, email);
       }
       SetDirty(true);
@@ -1233,16 +828,6 @@ public:
       return;
     }
 
-    if (isLicensed && deactivateRect.Contains(x, y))
-    {
-      mActivateClicked = true;
-      if (plug)
-        plug->OnDeactivateRequested();
-      SetDirty(true);
-      mActivateClicked = false;
-      return;
-    }
-    
     if (hasLoginButton && loginRect.Contains(x, y))
     {
       if (GetUI() && !mLoginUrl.empty())
@@ -1252,20 +837,11 @@ public:
       }
       return;
     }
-
+    
     // Close button
     if (closeRect.Contains(x, y))
     {
       HideDialog();
-      return;
-    }
-    
-    // Email input box click
-    if (emailRect.Contains(x, y))
-    {
-      if (GetUI())
-        GetUI()->CreateTextEntry(*this, ig::IText(13), emailRect, mEmailInput.c_str(), 1);
-      SetDirty(true);
       return;
     }
     
@@ -1292,12 +868,27 @@ public:
       }
       return;
     }
-    else
+
+    // Email input box click
+    if (emailRect.Contains(x, y))
     {
-      // Click outside input box - disable text editing
-      mTextEditing = false;
+      if (GetUI())
+      {
+        char textBuffer[128] = {0};
+        if (!mEmailInput.empty())
+        {
+          std::strncpy(textBuffer, mEmailInput.c_str(), sizeof(textBuffer) - 1);
+          textBuffer[sizeof(textBuffer) - 1] = '\0';
+        }
+        GetUI()->CreateTextEntry(*this, ig::IText(13), emailRect, textBuffer, 1);
+      }
       SetDirty(true);
+      return;
     }
+
+    // Click outside input box - disable text editing
+    mTextEditing = false;
+    SetDirty(true);
   }
   
   void OnMouseUp(float x, float y, const ig::IMouseMod& mod) override
@@ -1353,14 +944,6 @@ public:
     const float btnH = 36.f;
     ig::IRECT activateRect(content.L, yPos, content.R, yPos + btnH);
     yPos += btnH + 12.f;
-
-    bool isLicensed = false;
-    if (plug)
-      isLicensed = (plug->GetLicenseManager().GetStatus() == LicenseManager::LicenseStatus::Licensed);
-    ig::IRECT deactivateRect(content.L, yPos, content.R, yPos + btnH);
-    if (isLicensed)
-      yPos += btnH + 12.f;
-
     bool hasLoginButton = mLoginRequired && !mLoginUrl.empty();
     ig::IRECT loginRect(content.L, yPos, content.R, yPos + btnH);
     if (hasLoginButton)
@@ -1368,16 +951,13 @@ public:
     ig::IRECT closeRect(content.L + content.W() * 0.25f, yPos, content.R - content.W() * 0.25f, yPos + 32.f);
     
     bool newActivateHover = activateRect.Contains(x, y);
-    bool newDeactivateHover = isLicensed && deactivateRect.Contains(x, y);
     bool newLoginHover = hasLoginButton && loginRect.Contains(x, y);
     bool newCloseHover = closeRect.Contains(x, y);
     
     // Only set dirty if hover state changed
-    if (newActivateHover != mActivateHover || newDeactivateHover != mDeactivateHover ||
-        newLoginHover != mLoginHover || newCloseHover != mCloseHover)
+    if (newActivateHover != mActivateHover || newLoginHover != mLoginHover || newCloseHover != mCloseHover)
     {
       mActivateHover = newActivateHover;
-      mDeactivateHover = newDeactivateHover;
       mLoginHover = newLoginHover;
       mCloseHover = newCloseHover;
       SetDirty(true);
@@ -1390,7 +970,47 @@ public:
     if (mActivateClicked)
       return;
       
-    if (!str)
+    if (str)
+    {
+      size_t len = strlen(str);
+      std::string cleaned;
+      cleaned.reserve(len + 1);
+
+      if (valIdx == 0)
+      {
+        for (size_t i = 0; i < len; ++i)
+        {
+          unsigned char uc = static_cast<unsigned char>(str[i]);
+          if ((uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z') || 
+              (uc >= '0' && uc <= '9') || str[i] == '-')
+          {
+            cleaned += str[i];
+          }
+        }
+
+        while (!cleaned.empty() && static_cast<unsigned char>(cleaned.front()) < 32)
+          cleaned.erase(0, 1);
+        while (!cleaned.empty() && static_cast<unsigned char>(cleaned.back()) < 32)
+          cleaned.pop_back();
+
+        if (cleaned.length() > 64)
+          cleaned.resize(64);
+
+        mSerialInput = cleaned;
+      }
+      else
+      {
+        cleaned.assign(str, str + len);
+        cleaned = Trim(cleaned);
+        if (cleaned.length() > 128)
+          cleaned.resize(128);
+        mEmailInput = cleaned;
+      }
+
+      SetDirty(true);
+      ClearMessage();
+    }
+    else
     {
       if (valIdx == 0)
         mSerialInput.clear();
@@ -1398,55 +1018,7 @@ public:
         mEmailInput.clear();
       SetDirty(true);
       ClearMessage();
-      return;
     }
-    
-    std::string input = str;
-    input.erase(std::remove_if(input.begin(), input.end(),
-                               [](unsigned char c) {
-                                 return c < 32 && c != '\t';
-                               }),
-                input.end());
-    
-    if (valIdx == 0)
-    {
-      // SERIAL
-      input.erase(std::remove_if(input.begin(), input.end(),
-                                 [](unsigned char c) {
-                                   return std::isspace((unsigned char)c);
-                                 }),
-                  input.end());
-      std::string cleaned;
-      cleaned.reserve(input.size());
-      for (char c : input)
-      {
-        unsigned char uc = (unsigned char) c;
-        if ((uc >= 'A' && uc <= 'Z') ||
-            (uc >= 'a' && uc <= 'z') ||
-            (uc >= '0' && uc <= '9') ||
-            c == '-')
-        {
-          cleaned.push_back(c);
-        }
-      }
-      mSerialInput = cleaned;
-    }
-    else
-    {
-      // EMAIL
-      auto trim = [](std::string& s)
-      {
-        while (!s.empty() && std::isspace((unsigned char) s.front()))
-          s.erase(s.begin());
-        while (!s.empty() && std::isspace((unsigned char) s.back()))
-          s.pop_back();
-      };
-      trim(input);
-      mEmailInput = input;
-    }
-    
-    ClearMessage();
-    SetDirty(true);
   }
   
   void SetMessage(const char* msg, bool isValid)
@@ -1484,7 +1056,6 @@ public:
     mLoginRequired = false;
     mLoginUrl.clear();
     mLoginHover = false;
-    mDeactivateHover = false;
     // Mark as dirty to force redraw
     SetDirty(true);
     
@@ -1524,10 +1095,10 @@ public:
         // If not licensed, ensure demo mode is active
         if (lm.GetStatus() != LicenseManager::LicenseStatus::Licensed)
         {
-          // Clear any invalid input
-          mEmailInput.clear();
+          // Clear any invalid serial input
           mSerialInput.clear();
-        // Keep demo active when not licensed
+          // The UpdateDemoTimer will automatically convert Invalid to Demo state
+          // This ensures demo mode works even if user tried invalid serials before
         }
       }
       
@@ -1570,7 +1141,8 @@ public:
           if (timeLeft > 0.0) yPos += 30.f;
         }
       }
-      yPos += 10.f + 25.f + 50.f;
+      yPos += 10.f + 25.f + 50.f;  // serial
+      yPos += 25.f + 50.f;         // email
       const float btnH = 36.f;
       ig::IRECT activateRect(content.L, yPos, content.R, yPos + btnH);
       OnMouseDown(activateRect.MW(), activateRect.MH(), ig::IMouseMod());
@@ -1634,12 +1206,11 @@ private:
     SetDirty(true);
   }
 
-  std::string mEmailInput;
   std::string mSerialInput;
+  std::string mEmailInput;
   char mMessage[256];
   bool mIsValid = false;
   bool mActivateHover = false;
-  bool mDeactivateHover = false;
   bool mLoginHover = false;
   bool mCloseHover = false;
   bool mVisible = false;  // Internal visibility flag - controls when dialog is shown
@@ -1736,8 +1307,6 @@ IPlugEffect::IPlugEffect(const InstanceInfo& info)
             label = "Licensed";
           else if (lm.GetStatus() == LicenseManager::LicenseStatus::Demo)
             label = "Demo";
-          else
-            label = "Invalid";
         }
         
         g.DrawText(ig::IText(12, ig::IColor(255, 245, 194, 26), "Roboto-Regular", 
@@ -1932,6 +1501,34 @@ struct FractionalDelay {
   }
 };
 
+// Simple one-pole parameter smoother (RT-safe, no allocations)
+struct ParamSmoother
+{
+  float a = 0.f;   // smoothing coefficient
+  float y = 0.f;   // current smoothed value
+
+  void SetTimeConstant(float tauSeconds, float sampleRate)
+  {
+    // a = exp(-1/(tau*sr))
+    const float tau = std::max(1e-4f, tauSeconds);
+    const float sr  = std::max(1.f,  sampleRate);
+    a = std::exp(-1.f / (tau * sr));
+  }
+
+  void Reset(float v)
+  {
+    y = v;
+  }
+
+  inline float Process(float target)
+  {
+    if (!std::isfinite(target))
+      return y;
+    y += (target - y) * (1.f - a);
+    return y;
+  }
+};
+
 struct OnePoleLPF_TPT {
   float g = 0.0f;
   float s = 0.0f;
@@ -1996,11 +1593,28 @@ struct AutoReverbDSP
   static constexpr int kNCombs=4, kNAll=2;
   ModComb combL[kNCombs], combR[kNCombs];
   Allpass apL[kNAll], apR[kNAll];
-  std::vector<float> preL, preR; int w=0; int readDist=0; float sr=44100.f;
+  FractionalDelay preDL, preDR;
+  float           maxPreSamples = 0.f;
+  float           sr=44100.f;
+
+  // Smoothed parameters (milliseconds for RT60 / predelay, 0..1 for damp tone)
+  float rt60TargetMs = 500.f;
+  float dampTarget   = 0.5f;
+  float preTargetMs  = 10.f;
+
+  ParamSmoother rt60Smooth;
+  ParamSmoother dampSmooth;
+  ParamSmoother preSmooth;
+
+  // Last values used to update expensive coefficients
+  float lastRt60UsedMs = -1e9f;
+  float lastDampUsed   = -1e9f;
 
   void Reset(double sampleRate)
   {
-    sr=(float)sampleRate;
+    if (!std::isfinite(sampleRate) || sampleRate < 1.0)
+      sampleRate = 44100.0;
+    sr = (float)sampleRate;
     const float combMs[kNCombs]={29.7f,37.1f,41.1f,43.7f};
     for(int i=0;i<kNCombs;i++){
       float lenSampL = combMs[i]*0.001f*sr;
@@ -2016,27 +1630,78 @@ struct AutoReverbDSP
       int nR=(int)std::round((apMs[i]*0.001f+0.011f)*sr);
       apL[i].setLen(nL); apR[i].setLen(nR);
     }
-    const int preMax=std::max(2,(int)std::round(0.120f*sr)); preL.assign(preMax,0.f); preR.assign(preMax,0.f); w=0; readDist=0;
+
+    // Predelay maximum 120 ms, realized via fractional delay lines
+    maxPreSamples = std::max(2.f, 0.120f * sr);
+    const int preLen = (int)std::ceil(maxPreSamples + 4.f);
+    preDL.setLen(preLen);
+    preDR.setLen(preLen);
+
+    // Configure smoothers (time constants in seconds)
+    rt60Smooth.SetTimeConstant(0.45f, sr);   // slower smoothing for RT60
+    dampSmooth.SetTimeConstant(0.35f, sr);   // slightly faster for tone
+    preSmooth.SetTimeConstant(0.35f, sr);    // and predelay
+
+    // Initialize smoothed values to current targets
+    rt60Smooth.Reset(rt60TargetMs);
+    dampSmooth.Reset(dampTarget);
+    preSmooth.Reset(preTargetMs);
+
+    lastRt60UsedMs = rt60TargetMs;
+    lastDampUsed   = dampTarget;
   }
 
-  void UpdateParams(float rt60Ms,float dampTone,float preDelayMs)
+  // Called from audio thread once per block – RT-safe
+  void SetTargets(float rt60Ms, float dampTone, float preDelayMs)
   {
-    rt60Ms=std::max(1.f,rt60Ms); const float rt60=rt60Ms*0.001f;
-    for(int i=0;i<kNCombs;i++){
-      float tL = combL[i].baseDelay / sr;
-      float tR = combR[i].baseDelay / sr;
-      combL[i].fb = std::min(0.999f, std::pow(10.f,(-3.f*tL)/rt60));
-      combR[i].fb = std::min(0.999f, std::pow(10.f,(-3.f*tR)/rt60));
-      combL[i].setDampByTone(sr, dampTone);
-      combR[i].setDampByTone(sr, dampTone);
-    }
-    readDist=std::clamp((int)std::round(preDelayMs*0.001f*sr),0,(int)preL.size()-1);
+    if (!std::isfinite(rt60Ms)) rt60Ms = 500.f;
+    if (!std::isfinite(dampTone)) dampTone = 0.5f;
+    if (!std::isfinite(preDelayMs)) preDelayMs = 10.f;
+    rt60TargetMs = std::max(1.f, rt60Ms);
+    dampTarget   = std::clamp(dampTone, 0.f, 1.f);
+    preTargetMs  = std::clamp(preDelayMs, 0.f, 120.f);
   }
 
   inline void Process(float inL,float inR,float& outL,float& outR)
   {
-    const int size=(int)preL.size(); int r=w-readDist; if(r<0) r+=size;
-    float xL=preL[r], xR=preR[r]; preL[w]=inL; preR[w]=inR; if(++w>=size) w=0;
+    // Per-sample parameter smoothing
+    const float sRt60Ms = rt60Smooth.Process(rt60TargetMs);
+    const float sDamp   = dampSmooth.Process(dampTarget);
+    const float sPreMs  = preSmooth.Process(preTargetMs);
+
+    // Throttled coefficient updates – RT60 -> comb feedback
+    if (std::fabs(sRt60Ms - lastRt60UsedMs) > 1.0f)
+    {
+      const float rt60Sec = std::max(0.001f, sRt60Ms * 0.001f);
+      for (int i = 0; i < kNCombs; ++i)
+      {
+        const float tL = combL[i].baseDelay / sr;
+        const float tR = combR[i].baseDelay / sr;
+        const float fbL = std::pow(10.f, (-3.f * tL) / rt60Sec);
+        const float fbR = std::pow(10.f, (-3.f * tR) / rt60Sec);
+        combL[i].fb = std::min(0.999f, fbL);
+        combR[i].fb = std::min(0.999f, fbR);
+      }
+      lastRt60UsedMs = sRt60Ms;
+    }
+
+    // Throttled damp filter updates
+    if (std::fabs(sDamp - lastDampUsed) > 0.01f)
+    {
+      for (int i = 0; i < kNCombs; ++i)
+      {
+        combL[i].setDampByTone(sr, sDamp);
+        combR[i].setDampByTone(sr, sDamp);
+      }
+      lastDampUsed = sDamp;
+    }
+
+    // Fractional predelay (per-channel)
+    const float preSamples = std::clamp(sPreMs * 0.001f * sr, 0.f, maxPreSamples);
+    const float xL = preDL.readFrac(preSamples);
+    const float xR = preDR.readFrac(preSamples);
+    preDL.write(inL);
+    preDR.write(inR);
 
     float sumL=0.f,sumR=0.f;
     for(int i=0;i<kNCombs;i++){ sumL+=combL[i].process(xL); sumR+=combR[i].process(xR); }
@@ -2048,9 +1713,16 @@ struct AutoReverbDSP
   }
 };
 
-static AutoReverbDSP sRev;
+// Per-instance reverb: map plugin instance -> DSP (type stays in this TU)
+static std::unordered_map<IPlugEffect*, std::unique_ptr<AutoReverbDSP>> sRevMap;
+static void RemoveReverbFor(IPlugEffect* p) { sRevMap.erase(p); }
 
 } // namespace
+
+IPlugEffect::~IPlugEffect()
+{
+  RemoveReverbFor(this);
+}
 
 void IPlugEffect::OnReset()
 {
@@ -2078,7 +1750,8 @@ void IPlugEffect::OnReset()
 
   mSpecWritePos = 0; mSpecSmooth.fill(0.f); mSpecInSmooth.fill(0.f); mSpecDirty = true;
 
-  sRev.Reset(mSampleRate);
+  sRevMap[this] = std::make_unique<AutoReverbDSP>();
+  sRevMap[this]->Reset(mSampleRate);
 }
 
 void IPlugEffect::OnParamChange(int paramIdx)
@@ -2097,9 +1770,9 @@ void IPlugEffect::OnParamChangeUI(int paramIdx, EParamSource /*source*/)
 {
   if (paramIdx == kParamAuto)
   {
-    sStableProfile = -1; sStableProfileCount = 0;
-    sStableRoom    = -1; sStableRoomCount    = 0;
-    sAutoCooldownTicks = 0;
+    mStableProfile = -1; mStableProfileCount = 0;
+    mStableRoom    = -1; mStableRoomCount    = 0;
+    mAutoCooldownTicks = 0;
     ApplyAutoTargetsUI();
   }
 }
@@ -2140,7 +1813,7 @@ void IPlugEffect::ApplyAutoTargetsUI()
   const double qnMs = 60000.0 / bpm;
 
   // 3) Room por tempo + RMS
-  const float rms = gAutoRMS.load(std::memory_order_relaxed);
+  const float rms = mAutoRMS.load(std::memory_order_relaxed);
   int room = 1; // Studio
   if (bpm < 90.0 || rms < 0.08f) room = 4;        // Hall
   if (bpm < 70.0 || rms < 0.05f) room = 5;        // Cathedral
@@ -2164,13 +1837,13 @@ void IPlugEffect::ApplyAutoTargetsUI()
   baseMix -= std::min<double>(12.0, (double)rms * 60.0);
 
   // 6) Estabilidad (debounce) en perfil y room
-  if (decidedProfile == sStableProfile) ++sStableProfileCount;
-  else { sStableProfile = decidedProfile; sStableProfileCount = 1; }
+  if (decidedProfile == mStableProfile) ++mStableProfileCount;
+  else { mStableProfile = decidedProfile; mStableProfileCount = 1; }
 
-  if (room == sStableRoom) ++sStableRoomCount;
-  else { sStableRoom = room; sStableRoomCount = 1; }
+  if (room == mStableRoom) ++mStableRoomCount;
+  else { mStableRoom = room; mStableRoomCount = 1; }
 
-  const bool stableEnough = (sStableProfileCount >= kStableNeeded) && (sStableRoomCount >= kStableNeeded);
+  const bool stableEnough = (mStableProfileCount >= kStableNeeded) && (mStableRoomCount >= kStableNeeded);
   if (!stableEnough)
   {
     mLastAutoBPM = bpm;
@@ -2183,12 +1856,12 @@ void IPlugEffect::ApplyAutoTargetsUI()
       SendParameterValueFromUI(p, prm->ToNormalized(plain));
   };
 
-  sendUI((int)kParamProfile, (double) sStableProfile);
+  sendUI((int)kParamProfile, (double) mStableProfile);
   sendUI((int)kParamFocus,   targetFocusMs);
   sendUI((int)kParamMix,     std::clamp(baseMix, 5.0, 60.0));
-  sendUI((int)kParamRoom,    (double) sStableRoom);
+  sendUI((int)kParamRoom,    (double) mStableRoom);
 
-  sAutoCooldownTicks = kAutoCooldownTicks;
+  mAutoCooldownTicks = kAutoCooldownTicks;
   mLastAutoBPM = bpm;
 }
 
@@ -2210,16 +1883,32 @@ void IPlugEffect::OnIdle()
 
   const bool autoOn = GetParam((int)kParamAuto)->Bool();
 
-  if (sAutoCooldownTicks > 0)
-    --sAutoCooldownTicks;
+  if (mAutoCooldownTicks > 0)
+    --mAutoCooldownTicks;
 
-  if (autoOn && sAutoCooldownTicks == 0)
+  if (autoOn && mAutoCooldownTicks == 0)
   {
     const double bpm = std::max(1.0, (double)GetTempo());
     const bool bpmChanged = (std::abs(bpm - mLastAutoBPM) > 0.01);
-    if (bpmChanged || (++gAutoIdleTick % 6 == 0))
+    if (bpmChanged || (++mAutoIdleTick % 6 == 0))
       ApplyAutoTargetsUI();
   }
+
+#if IPLUG_EDITOR
+  // Push meter values from this instance to the meter control
+  if (GetUI())
+  {
+    if (auto* pm = dynamic_cast<PostMeterControl*>(GetUI()->GetControlWithTag(kTagMeter)))
+    {
+      const float pk = mVisPeakLin.load(std::memory_order_relaxed);
+      const float rms = mVisRmsLin.load(std::memory_order_relaxed);
+      const bool clip = mVisClip.exchange(false, std::memory_order_relaxed);
+      const float pkDB = (pk <= 1e-9f) ? -60.f : (20.f * std::log10(std::max(1e-9f, pk)));
+      const float rmsDB = (rms <= 1e-9f) ? -60.f : (20.f * std::log10(std::max(1e-9f, rms)));
+      pm->SetPeakRMS(pkDB, rmsDB, clip);
+    }
+  }
+#endif
   
 #if IPLUG_EDITOR
   // Update license dialog if visible
@@ -2255,8 +1944,6 @@ void IPlugEffect::OnIdle()
         if (ok)
           dlg->HideDialog();
       }
-      if (loginRequired && !loginUrl.empty())
-        FO_OpenUrlInBrowser(loginUrl);
       ui->SetAllControlsDirty();
     }
   }
@@ -2276,23 +1963,11 @@ void IPlugEffect::OnLicenseEntered(const std::string& serial, const std::string&
   if (GetUI())
   {
     if (auto* dlg = dynamic_cast<LicenseDialogControl*>(GetUI()->GetControlWithTag(kTagLicenseDialog)))
-      dlg->SetMessage("Validating with futureoneaudio.com", true);
+      dlg->SetMessage("Checking...", true);
   }
 
   mLicenseManager.StartActivation(serial, email);
 }
-
-void IPlugEffect::OnDeactivateRequested()
-{
-  if (GetUI())
-  {
-    if (auto* dlg = dynamic_cast<LicenseDialogControl*>(GetUI()->GetControlWithTag(kTagLicenseDialog)))
-      dlg->SetMessage("Deactivating...", true);
-  }
-
-  mLicenseManager.StartDeactivation();
-}
-#endif
 
 void IPlugEffect::ShowLicenseDialog()
 {
@@ -2324,51 +1999,52 @@ void IPlugEffect::ShowLicenseDialog()
   }
 #endif
 }
+#endif
+
 #if defined(IPLUG_DSP)
 void IPlugEffect::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 {
-  const double fs = GetSampleRate();
-  
-  // Update license demo timer
-  const double blockSeconds = (fs > 0.0 ? (double) nFrames / fs : 0.0);
-  mLicenseManager.UpdateDemoTimer(blockSeconds);
-  
-  // Check if muted (demo mode)
-  const bool isMuted = mLicenseManager.IsMuted();
+  const double fs = std::max(1.0, GetSampleRate());
+  // Option A: UpdateDemoTimer(sampleRate, nFrames) – demo time in seconds derived from frames
+  mLicenseManager.UpdateDemoTimer(fs, nFrames);
 
+  const bool isMuted = mLicenseManager.IsMuted();
   const int nIn  = NInChansConnected();
   const int nOut = NOutChansConnected();
 
-  const float mix    = (float) (GetParam((int)kParamMix)->Value() / 100.0);
+  const float mixRaw = (float)(GetParam((int)kParamMix)->Value() / 100.0);
+  const float mix    = std::clamp(mixRaw, 0.f, 1.f);
   const bool  bypass = GetParam((int)kParamBypass)->Bool();
   const bool  autoOn = GetParam((int)kParamAuto)->Bool();
-  const int   prof   = GetParam((int)kParamProfile)->Int();
-  const float timeMs = (float) GetParam((int)kParamFocus)->Value();
-  const int   roomIx = GetParam((int)kParamRoom)->Int();
+  const int   prof   = std::clamp(GetParam((int)kParamProfile)->Int(), 0, 3);
+  const float timeMs = (float)std::clamp(GetParam((int)kParamFocus)->Value(), 1.0, 2000.0);
+  const int   roomIx = std::clamp(GetParam((int)kParamRoom)->Int(), 0, 5);
 
-  auto dampFromProfile = [&](int p)->float {
+  auto dampFromProfile = [](int p)->float {
     switch(p){
       case 0: return 0.55f; case 1: return 0.25f;
       case 2: return 0.40f; case 3: return 0.70f;
-      default:return 0.40f;
+      default: return 0.40f;
     }
   };
 
   static const float kRoomTimeMul[6] = {0.75f, 0.95f, 1.05f, 1.10f, 1.30f, 1.60f};
   static const float kRoomDampMul[6] = {0.95f, 1.00f, 1.05f, 1.00f, 0.95f, 0.90f};
-  const float timeRoom = timeMs * kRoomTimeMul[std::clamp(roomIx,0,5)];
-  const float dampTone = dampFromProfile(prof) * kRoomDampMul[std::clamp(roomIx,0,5)];
+  const float timeRoom = timeMs * kRoomTimeMul[roomIx];
+  const float dampTone = std::clamp(dampFromProfile(prof) * kRoomDampMul[roomIx], 0.f, 1.f);
 
   float preDelayMs = 10.f;
-  if(autoOn)
+  if (autoOn)
   {
     const double bpm = std::max(1.0, (double)GetTempo());
     const double qnMs = 60000.0 / bpm;
     const int idx = QDivIndexFromNorm(GetParam((int)kParamFocus)->GetNormalized());
-    preDelayMs = (float) std::min(120.0, kQDIVS[idx].mult * qnMs);
+    preDelayMs = (float)std::clamp(kQDIVS[idx].mult * qnMs, 0.0, 120.0);
   }
 
-  sRev.UpdateParams(timeRoom, dampTone, preDelayMs);
+  auto itRev = sRevMap.find(this);
+  if (itRev != sRevMap.end() && itRev->second)
+    itRev->second->SetTargets(timeRoom, dampTone, preDelayMs);
 
   // --- medición para meter + AUTO ---
   double accIn  = 0.0;
@@ -2385,19 +2061,27 @@ void IPlugEffect::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 
     float outL = inL, outR = inR;
 
-    // Demo/invalid mute applied here.
     if (isMuted)
     {
       // Demo mode mute period - silence output
       outL = 0.f;
       outR = 0.f;
     }
-    else if(!bypass)
+    else if (!bypass)
     {
-      float wetL=0.f, wetR=0.f;
-      sRev.Process(inL, inR, wetL, wetR);
-      outL = (1.f - mix)*inL + mix*wetL;
-      outR = (1.f - mix)*inR + mix*wetR;
+      auto itRev = sRevMap.find(this);
+      if (itRev != sRevMap.end() && itRev->second)
+      {
+        float wetL = 0.f, wetR = 0.f;
+        itRev->second->Process(inL, inR, wetL, wetR);
+        outL = (1.f - mix) * inL + mix * wetL;
+        outR = (1.f - mix) * inR + mix * wetR;
+      }
+      else
+      {
+        outL = inL;
+        outR = inR;
+      }
     }
 
     const float monoOut = 0.5f * (outL + outR);
@@ -2426,14 +2110,12 @@ void IPlugEffect::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
     float rmsIn  = (float) std::sqrt(accIn  / (double)cnt);
     float rmsOut = (float) std::sqrt(accOut / (double)cnt);
 
-    // para el medidor
-    gVisRmsLin.store(std::clamp(rmsOut, 1e-6f, 1.0f), std::memory_order_relaxed);
-    gVisPeakLin.store(std::clamp(framePeak, 1e-6f, 1.0f), std::memory_order_relaxed);
-    if (frameClip) gVisClip.store(true, std::memory_order_relaxed);
+    mVisRmsLin.store(std::clamp(rmsOut, 1e-6f, 1.0f), std::memory_order_relaxed);
+    mVisPeakLin.store(std::clamp(framePeak, 1e-6f, 1.0f), std::memory_order_relaxed);
+    if (frameClip) mVisClip.store(true, std::memory_order_relaxed);
 
-    // para AUTO
-    const float prev = gAutoRMS.load(std::memory_order_relaxed);
-    gAutoRMS.store(prev*0.95f + std::clamp(rmsIn*2.0f, 0.f, 1.f)*0.05f, std::memory_order_relaxed);
+    const float prev = mAutoRMS.load(std::memory_order_relaxed);
+    mAutoRMS.store(prev * 0.95f + std::clamp(rmsIn * 2.0f, 0.f, 1.f) * 0.05f, std::memory_order_relaxed);
 
     if(mSpecWritePos >= kSpecFFTSize)
     {
@@ -2496,8 +2178,7 @@ void IPlugEffect::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
         mSpecSmooth  [b] = 0.80f * mSpecSmooth  [b] + 0.20f * vo;
       }
 
-      // mantener coherencia con el medidor
-      gVisRmsLin.store(std::clamp(rmsOutWin, 1e-6f, 1.0f), std::memory_order_relaxed);
+      mVisRmsLin.store(std::clamp(rmsOutWin, 1e-6f, 1.0f), std::memory_order_relaxed);
 
       mSpecWritePos = 0;
       mSpecDirty.store(true, std::memory_order_relaxed);

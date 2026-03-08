@@ -1,0 +1,36 @@
+#pragma once
+
+// ¡ESTO DEBE IR PRIMERO!
+#include "config.h"
+
+#include "IPlug_include_in_plug_hdr.h"
+#include "IControls.h"
+
+enum EParams
+{
+  kParamMix = 0,
+  kParamFocus,
+  kParamBypass,
+  kParamProfile,
+  kNumParams
+};
+
+enum ECtrlTags
+{
+  kTagPlot = 1000
+};
+
+// Usa el macro para que cuadre con config.h
+class PLUG_CLASS_NAME final : public iplug::Plugin
+{
+public:
+  PLUG_CLASS_NAME(const iplug::InstanceInfo& info);
+
+#if IPLUG_DSP
+  void ProcessBlock(iplug::sample** inputs, iplug::sample** outputs, int nFrames) override;
+#endif
+
+#if IPLUG_EDITOR
+  void OnIdle() override;
+#endif
+};

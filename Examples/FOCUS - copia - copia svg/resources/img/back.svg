@@ -1,0 +1,88 @@
+<!-- Future One • Glass Panel (562x612) • Frosted / Translucent -->
+<svg xmlns="http://www.w3.org/2000/svg" width="562" height="612" viewBox="0 0 562 612">
+  <defs>
+    <!-- Vidrio esmerilado: translúcido frío -->
+    <linearGradient id="glassFill" x1="0" y1="0" x2="0" y2="1">
+      <!-- más claro arriba, un toque más denso abajo -->
+      <stop offset="0"   stop-color="#FFFFFF" stop-opacity=".40"/>
+      <stop offset=".55" stop-color="#F4F7FA" stop-opacity=".34"/>
+      <stop offset="1"   stop-color="#E9EEF3" stop-opacity=".30"/>
+    </linearGradient>
+
+    <!-- Halo perimetral (da espesor de vidrio) -->
+    <radialGradient id="rimGlow" cx="50%" cy="50%" r="80%">
+      <stop offset="72%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#9BB0C6" stop-opacity=".18"/>
+    </radialGradient>
+
+    <!-- Borde exterior (canto del vidrio) -->
+    <linearGradient id="outerEdge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0"   stop-color="#A8B3BF" stop-opacity=".55"/>
+      <stop offset=".5"  stop-color="#8E9AA7" stop-opacity=".55"/>
+      <stop offset="1"   stop-color="#A8B3BF" stop-opacity=".55"/>
+    </linearGradient>
+
+    <!-- Filete interior (arista pulida) -->
+    <linearGradient id="innerEdge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity=".35"/>
+    </linearGradient>
+
+    <!-- Specular strips (reflejo superior e inferior) -->
+    <linearGradient id="specTop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0"   stop-color="#FFFFFF" stop-opacity=".85"/>
+      <stop offset="1"   stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="specBottom" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0"   stop-color="#FFFFFF" stop-opacity=".35"/>
+      <stop offset="1"   stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Inner shadow sutil para profundidad -->
+    <filter id="innerShadow" x="-12%" y="-12%" width="124%" height="124%">
+      <feOffset dy="1"/>
+      <feGaussianBlur stdDeviation="2" result="b"/>
+      <feComposite in="b" in2="SourceAlpha" operator="out" result="cut"/>
+      <feColorMatrix in="cut" type="matrix" values="
+        0 0 0 0 0
+        0 0 0 0 0
+        0 0 0 0 0
+        0 0 0 .30 0" result="shadow"/>
+      <feMerge>
+        <feMergeNode in="shadow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <!-- Suaves reflejos diagonales (muy sutiles) -->
+    <linearGradient id="diagSheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0"   stop-color="#FFFFFF" stop-opacity=".08"/>
+      <stop offset=".5"  stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="1"   stop-color="#FFFFFF" stop-opacity=".10"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Panel de vidrio -->
+  <g filter="url(#innerShadow)">
+    <!-- Relleno translúcido -->
+    <rect x="6" y="6" width="550" height="600" rx="36" fill="url(#glassFill)"/>
+    <!-- Halo de espesor -->
+    <rect x="6" y="6" width="550" height="600" rx="36" fill="url(#rimGlow)"/>
+
+    <!-- Canto exterior del vidrio -->
+    <rect x="7.5" y="7.5" width="547" height="597" rx="34.5"
+          fill="none" stroke="url(#outerEdge)" stroke-width="3"/>
+
+    <!-- Arista interior pulida -->
+    <rect x="12" y="12" width="538" height="588" rx="32"
+          fill="none" stroke="url(#innerEdge)" stroke-width="1.6"/>
+
+    <!-- Reflejo superior -->
+    <rect x="18" y="18" width="526" height="26" rx="13" fill="url(#specTop)" opacity=".75"/>
+    <!-- Reflejo inferior muy discreto -->
+    <rect x="30" y="560" width="502" height="16" rx="8" fill="url(#specBottom)" opacity=".35"/>
+
+    <!-- Sheen diagonal sutil -->
+    <rect x="6" y="6" width="550" height="600" rx="36" fill="url(#diagSheen)"/>
+  </g>
+</svg>

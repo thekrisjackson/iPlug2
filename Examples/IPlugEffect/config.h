@@ -1,5 +1,5 @@
-#define PLUG_NAME "IPlugEffect"
-#define PLUG_MFR "AcmeInc"
+#define PLUG_NAME "FUTURE TUNE "
+#define PLUG_MFR "FUTURE ONE PLUGINS"
 #define PLUG_VERSION_HEX 0x00010000
 #define PLUG_VERSION_STR "1.0.0"
 #define PLUG_UNIQUE_ID 'Ipef'

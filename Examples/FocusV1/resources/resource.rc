@@ -1,0 +1,9 @@
+#include "resource.h"
+
+// PNG resources (optional, can stay commented if no images yet)
+/*
+PNG_BG          PNG "resources\\img\\bg.png"
+PNG_KNOB_64     PNG "resources\\img\\knob_64.png"
+PNG_BUTTON_AUTO PNG "resources\\img\\button_auto.png"
+*/
+

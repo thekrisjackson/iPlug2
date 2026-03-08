@@ -1,0 +1,8 @@
+#include <winres.h>
+#include "resource.h"
+
+/* --- PNG resources (añade si quieres imágenes) ---
+PNG_BG          PNG "resources\\img\\bg.png"
+PNG_KNOB_64     PNG "resources\\img\\knob_64.png"
+PNG_BUTTON_AUTO PNG "resources\\img\\button_auto.png"
+*/

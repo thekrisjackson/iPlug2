@@ -39,6 +39,7 @@ public:
 
 public:
   IPlugEffect(const iplug::InstanceInfo& info);
+  ~IPlugEffect() override;
 
   // Audio/DSP
   void OnReset() override;
@@ -57,11 +58,8 @@ public:
 
   // License management
   LicenseManager& GetLicenseManager() { return mLicenseManager; }
-#if IPLUG_EDITOR
   void OnLicenseEntered(const std::string& serial, const std::string& email);
-  void OnDeactivateRequested();
   void ShowLicenseDialog();
-#endif
 
 private:
   // --- estado DSP sencillo (delay line para pre-delay si quieres ampliarlo)
@@ -93,4 +91,14 @@ private:
 
   // License management
   LicenseManager mLicenseManager;
+
+  // Per-instance AUTO / meter state (no static in ProcessBlock)
+  std::atomic<float> mAutoRMS{0.f};
+  int mAutoIdleTick = 0;
+  int mAutoCooldownTicks = 0;
+  int mStableProfile = -1, mStableProfileCount = 0;
+  int mStableRoom = -1, mStableRoomCount = 0;
+  std::atomic<float> mVisPeakLin{0.f};
+  std::atomic<float> mVisRmsLin{0.f};
+  std::atomic<bool> mVisClip{false};
 };

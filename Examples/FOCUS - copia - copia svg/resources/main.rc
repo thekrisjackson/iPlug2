@@ -1,0 +1,14 @@
+#include "..\\config.h"
+#include <windows.h>
+
+// Los NOMBRES de la izquierda deben coincidir con lo que cargas en C++
+// y las RUTAS de la derecha son relativas a la carpeta resources\
+
+// Fondo PNG
+PANEL_METAL_FN     PNG     PANEL_METAL_PATH
+
+// Knob SVG
+KNOB_TERMES_FN     RCDATA  KNOB_TERMES_PATH
+
+// Fuente Roboto
+ROBOTO_FN          RCDATA  ROBOTO_PATH

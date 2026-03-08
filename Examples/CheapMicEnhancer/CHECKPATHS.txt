@@ -1,0 +1,23 @@
+============================================
+ESTRUCTURA ESTÁNDAR iPlug2
+============================================
+
+Carpeta del plugin:
+  C:\iPlug2\Examples\CheapMicEnhancer
+
+VST3 SDK (raíz iPlug2):
+  C:\iPlug2\Dependencies\IPlug\VST3_SDK
+
+IPLUG2_ROOT en config = $(ProjectDir)..\..\..
+  (desde projects\ → 3 niveles arriba = C:\iPlug2)
+
+============================================
+PRÓXIMOS PASOS
+============================================
+1. Cierra Visual Studio si lo tienes abierto.
+2. Abre la solución desde la NUEVA ubicación:
+   C:\iPlug2\Examples\CheapMicEnhancer\CheapMicEnhancer.sln
+3. Compila CheapMicEnhancer-vst3.
+
+(Opcional) Borra la carpeta antigua cuando ya no la necesites:
+  C:\iPlug2\iPlug2\iPlug2\Examples\CheapMicEnhancer

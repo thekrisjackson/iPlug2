@@ -1,0 +1,6 @@
+// resources/main.rc
+#include "..\config.h"
+#include <winres.h>
+
+// Incrusta la fuente con el mismo ID y nombre de archivo:
+ROBOTO_FN TTF ROBOTO_FN

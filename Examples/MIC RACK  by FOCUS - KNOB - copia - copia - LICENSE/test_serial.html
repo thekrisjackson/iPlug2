@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Serial Validator</title>
+    <script>
+        function calculateChecksum(serial) {
+            let sum = 0;
+            let prime = 31;
+            
+            for (let i = 0; i < serial.length; i++) {
+                let c = serial[i];
+                let value = c.charCodeAt(0);
+                value *= (i + 1);
+                sum += value * prime;
+                prime = (prime * 17 + 7) % 1000;
+            }
+            
+            return sum;
+        }
+        
+        function validateSerial(serial) {
+            if (serial.length != 19) return false;
+            if (serial[4] != '-' || serial[9] != '-' || serial[14] != '-') return false;
+            
+            let clean = serial.replace(/-/g, '');
+            if (clean.length != 16) return false;
+            
+            let checksum = calculateChecksum(clean);
+            if (checksum % 17 != 0) return false;
+            
+            let hasLetter = false, hasNumber = false;
+            for (let c of clean) {
+                if (/[A-Za-z]/.test(c)) hasLetter = true;
+                if (/[0-9]/.test(c)) hasNumber = true;
+            }
+            
+            return hasLetter && hasNumber;
+        }
+        
+        function findValidSerial() {
+            const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            let found = [];
+            
+            // Probar diferentes patrones
+            for (let i = 0; i < 1000 && found.length < 5; i++) {
+                let base = "M1CR" + chars[i % 36] + chars[(i*2) % 36] + chars[(i*3) % 36] + 
+                           "ACK" + chars[(i*5) % 36] + chars[(i*7) % 36] + chars[(i*11) % 36] +
+                           "202" + chars[(i*13) % 36] + chars[(i*17) % 36] + chars[(i*19) % 36] +
+                           "4FOC";
+                
+                // Ajustar último carácter
+                for (let last = 0; last < 36; last++) {
+                    let test = base.substring(0, 15) + chars[last];
+                    let checksum = calculateChecksum(test);
+                    if (checksum % 17 == 0) {
+                        let formatted = test.substring(0,4) + "-" + test.substring(4,8) + "-" + 
+                                       test.substring(8,12) + "-" + test.substring(12,16);
+                        if (validateSerial(formatted)) {
+                            found.push(formatted);
+                            if (found.length >= 5) break;
+                        }
+                    }
+                }
+            }
+            
+            return found;
+        }
+        
+        window.onload = function() {
+            let serials = findValidSerial();
+            document.getElementById('result').innerHTML = serials.length > 0 ? 
+                '<h2>Seriales válidos encontrados:</h2><ul>' + 
+                serials.map(s => '<li><strong>' + s + '</strong></li>').join('') + 
+                '</ul>' : 
+                '<p>No se encontraron seriales válidos. Ejecuta el generador C++.</p>';
+        };
+    </script>
+</head>
+<body>
+    <h1>Generador de Serial Válido</h1>
+    <div id="result">Calculando...</div>
+</body>
+</html>
+

@@ -1,0 +1,80 @@
+﻿  baseiids.cpp
+  fbuffer.cpp
+  fdebug.cpp
+  fdynlib.cpp
+  fobject.cpp
+  fstreamer.cpp
+  fstring.cpp
+  timer.cpp
+  updatehandler.cpp
+  fcondition.cpp
+  flock.cpp
+  conststringtable.cpp
+  coreiids.cpp
+  funknown.cpp
+  ustring.cpp
+  memorystream.cpp
+  pluginview.cpp
+  commoniids.cpp
+  dllmain.cpp
+  pluginfactory.cpp
+  vstaudioeffect.cpp
+  vstbus.cpp
+  vstcomponent.cpp
+  vstcomponentbase.cpp
+  vstinitiids.cpp
+  vstparameters.cpp
+  vstsinglecomponenteffect.cpp
+  IControls.cpp
+  IPopupMenuControl.cpp
+  ITextEntryControl.cpp
+  IControl.cpp
+  IGraphics.cpp
+  IGraphicsWin.cpp
+  IPlugAPIBase.cpp
+  IGraphicsEditorDelegate.cpp
+  IPlugParameter.cpp
+  IPlugPaths.cpp
+  IPlugPluginBase.cpp
+  IPlugProcessor.cpp
+  IPlugTimer.cpp
+  IPlugVST3.cpp
+  IPlugVST3_ProcessorBase.cpp
+  IPlugEffect.cpp
+C:\iPlug2\iPlug2\IPlug\IPlug_include_in_plug_hdr.h(232): warning : SHARED_RESOURCES_SUBPATH not defined, setting to PLUG_NAME
+     Creando biblioteca C:\iPlug2\iPlug2\Examples\IPlugEffect\build-win\vst3\x64\Release\int\IPlugEffect.lib y objeto C:\iPlug2\iPlug2\Examples\IPlugEffect\build-win\vst3\x64\Release\int\IPlugEffect.exp
+  Generando código
+  Previous IPDB not found, fall back to full compilation.
+  All 7815 functions were compiled because no usable IPDB/IOBJ from previous compilation was found.
+  Generación de código finalizada
+  IPlugEffect-vst3.vcxproj -> C:\iPlug2\iPlug2\Examples\IPlugEffect\build-win\vst3\x64\Release\IPlugEffect.vst3
+  POSTBUILD SCRIPT VARIABLES -----------------------------------------------------
+  FORMAT ".vst3" 
+  NAME "IPlugEffect" 
+  PLATFORM "x64" 
+  COPY_VST2 "1" 
+  BUILT_BINARY "C:\iPlug2\iPlug2\Examples\IPlugEffect\build-win\vst3\x64\Release\IPlugEffect.vst3" 
+  VST2_32_PATH "C:\Program Files\VstPlugins" 
+  VST2_64_PATH "C:\Program Files\VstPlugins"  
+  VST3_32_PATH "C:\Program Files\Common Files\VST3" 
+  VST3_64_PATH "C:\Program Files\Common Files\VST3" 
+  CLAP_PATH "C:\Program Files\Common Files\CLAP" 
+  BUILD_DIR "C:\iPlug2\iPlug2\Examples\IPlugEffect\build-win"
+  VST_ICON "C:\iPlug2\iPlug2\Examples\IPlugEffect\projects\..\..\..\Scripts\icons\VST_Logo_Steinberg.ico" 
+  AAX_ICON "C:\iPlug2\iPlug2\Examples\IPlugEffect\projects\..\..\..\Dependencies\IPlug\AAX_SDK\Utilities\PlugIn.ico" 
+  CREATE_BUNDLE_SCRIPT "C:\iPlug2\iPlug2\Examples\IPlugEffect\projects\..\..\..\Scripts\create_bundle.bat"
+  ICUDAT_PATH "C:\iPlug2\iPlug2\Examples\IPlugEffect\projects\..\..\..\Dependencies\Build\win\bin\icudtl.dat"
+  END POSTBUILD SCRIPT VARIABLES -----------------------------------------------------
+  copying icudtl.dat file next to built binary: "C:\iPlug2\iPlug2\Examples\IPlugEffect\build-win\vst3\x64\Release\IPlugEffect.vst3"
+          1 archivo(s) copiado(s).
+  copying 64bit binary to VST3 BUNDLE ...
+  Create AAX/VST3 Package Directories
+  Set Folder Icon
+          1 archivo(s) copiado(s).
+          1 archivo(s) copiado(s).
+  copying VST3 bundle to 64bit VST3 Plugins folder ...
+  Create AAX/VST3 Package Directories
+  Set Folder Icon
+  C:\iPlug2\iPlug2\Examples\IPlugEffect\build-win\IPlugEffect.vst3\Contents\x86_64-win\icudtl.dat
+  C:\iPlug2\iPlug2\Examples\IPlugEffect\build-win\IPlugEffect.vst3\Contents\x86_64-win\IPlugEffect.vst3
+  2 archivo(s) copiado(s)
